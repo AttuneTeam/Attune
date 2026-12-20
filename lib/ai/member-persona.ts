@@ -170,12 +170,13 @@ type FoldParams = {
   memberName: string;
   memberLevel?: string | null;
   managerId: string;
+  organizationId: string;
   interactionId: string;
 };
 
 export async function foldPersona(
   supabase: SupabaseClient,
-  { memberId, memberName, memberLevel, managerId, interactionId }: FoldParams,
+  { memberId, memberName, memberLevel, managerId, organizationId, interactionId }: FoldParams,
 ): Promise<void> {
   // The interaction has just been summarised; fold the summary, not raw notes.
   const { data: ix } = await supabase
@@ -231,6 +232,7 @@ export async function foldPersona(
     {
       member_id: memberId,
       manager_id: managerId,
+      organization_id: organizationId,
       version: nextVersion,
       content: object.persona,
       source_counts: sourceCounts,
@@ -243,6 +245,7 @@ export async function foldPersona(
   await supabase.from("member_persona_versions").insert({
     member_id: memberId,
     manager_id: managerId,
+    organization_id: organizationId,
     version: nextVersion,
     content: object.persona,
     delta: { ...(object.delta ?? {}), note: object.version_note ?? null },
@@ -258,7 +261,7 @@ export async function foldPersona(
 
 export async function backfillPersona(
   supabase: SupabaseClient,
-  { memberId, memberName, memberLevel, managerId }: Omit<FoldParams, "interactionId">,
+  { memberId, memberName, memberLevel, managerId }: Omit<FoldParams, "interactionId" | "organizationId">,
 ): Promise<{ created: boolean; reason?: string }> {
   const { data: history } = await supabase
     .from("interactions")

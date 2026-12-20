@@ -29,7 +29,8 @@ fi
 
 echo ""
 echo "==> Dumping data from production..."
-supabase db dump --linked --data-only -f "$TMP_DIR/prod_data.sql"
+# Recordings of private conversations are not copied to development machines.
+supabase db dump --linked --data-only --exclude public.fathom_meetings -f "$TMP_DIR/prod_data.sql"
 
 echo "==> Clearing existing local data..."
 # Clear auth.users (CASCADE drops all dependent auth rows: identities, sessions,

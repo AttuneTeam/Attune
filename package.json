@@ -14,7 +14,8 @@
     "db:dump": "bash scripts/db-dump.sh",
     "db:migrate": "supabase migration up",
     "db:reset": "supabase db reset",
-    "db:sync": "bash scripts/sync-from-prod.sh"
+    "db:sync": "bash scripts/sync-from-prod.sh",
+    "fathom:backfill": "tsx --env-file=.env.local scripts/fathom-backfill.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^3.0.48",
@@ -58,6 +59,7 @@
     "eslint-config-next": "16.2.1",
     "jsdom": "^29.1.1",
     "tailwindcss": "^4",
+    "tsx": "^4.23.16",
     "typescript": "^5",
     "vitest": "^5.0.0"
   }

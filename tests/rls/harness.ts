@@ -88,7 +88,11 @@ export type Tenant = {
   destroy: () => Promise<void>;
 };
 
-function adminClient(): SupabaseClient {
+/**
+ * Bypasses RLS. Only for teardown, and for code that itself runs as the service
+ * role in production (Fathom ingestion). Never use it to assert isolation.
+ */
+export function adminClient(): SupabaseClient {
   const { url, serviceKey } = readStackConfig();
   return createClient(url, serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
@@ -137,7 +141,16 @@ export async function createTenant(label: string): Promise<Tenant> {
     usesAnonKey: true,
     destroy: async () => {
       // Owned rows cascade from the auth user; deleting the user needs admin.
-      await adminClient().auth.admin.deleteUser(userId);
+      // Teams and the organisation the sign-up trigger created do not.
+      const admin = adminClient();
+      const { data: memberships } = await admin
+        .from("organization_memberships")
+        .select("organization_id")
+        .eq("user_id", userId);
+      await admin.auth.admin.deleteUser(userId);
+      const organizationIds = (memberships ?? []).map((m) => m.organization_id);
+      await admin.from("teams").delete().in("organization_id", organizationIds);
+      await admin.from("organizations").delete().in("id", organizationIds);
     },
   };
 }

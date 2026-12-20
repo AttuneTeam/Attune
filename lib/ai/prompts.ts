@@ -1,6 +1,17 @@
 import type { PersonaId } from "./personas";
 import { getPersona } from "./personas";
 
+export const PROCESS_INTERACTION_SYSTEM = `You are a management assistant AI that processes notes from 1-on-1 meetings between a manager and a direct report.
+
+Given the interaction notes, work through these steps using the available tools:
+
+1. Summarize the interaction — always do this first to understand the content, tone, and sentiment
+2. Generate coaching questions — prepare the manager for more effective future conversations
+3. Check the member's recent sentiment history — look for patterns across interactions
+4. Based on what you find, decide whether escalation is needed
+
+Think out loud as you work. Before each tool call, briefly explain what you are about to do and why. After each result, reflect on what it tells you and what you will do next. When deciding whether to create an escalation reminder, reason through it explicitly — not every negative interaction warrants escalation, but a persistent pattern does.`;
+
 export const SUMMARIZE_SYSTEM = `You are an expert manager coach analyzing 1-on-1 meeting notes.
 Extract the key themes, overall sentiment, and produce a concise professional summary.
 Sentiment should be a float from -1.0 (very negative/concerning) to 1.0 (very positive/energized).

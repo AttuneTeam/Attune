@@ -146,7 +146,16 @@ window where the new schema is live against the old app.
 ## Environment Variables
 
 `NEXT_PUBLIC_SUPABASE_URL` - `NEXT_PUBLIC_SUPABASE_ANON_KEY` - `OPENAI_API_KEY`
-(see `.env.local.example` for the full list)
+(see `.env.example` for the full list)
+
+## Fathom Ingestion (added 2026-12-20)
+
+- **`tsx`** (dev dependency) runs the TypeScript scripts in `scripts/`, because Node
+  alone does not resolve the `@/*` alias.
+- **Background work** uses Next's `after()`; there is no job queue.
+- **Vercel Cron** (`vercel.json`) calls `/api/cron/fathom-refresh` nightly.
+- **Credentials are per user**, in `fathom_connections`, encrypted with
+  `FATHOM_ENCRYPTION_KEY`. Only the service role can read them.
 
 ## Framework Gotchas
 

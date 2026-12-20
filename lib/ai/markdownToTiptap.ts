@@ -46,7 +46,8 @@ function parseInline(text: string): TiptapNode[] {
   if (last < text.length) {
     nodes.push({ type: 'text', text: text.slice(last) })
   }
-  return nodes.length > 0 ? nodes : [{ type: 'text', text }]
+  // Never an empty text node: the editor refuses to open a document with one.
+  return nodes
 }
 
 function paragraph(line: string): TiptapNode {
@@ -63,7 +64,7 @@ type Block =
   | { kind: 'paragraph'; lines: string[] }
 
 function parseBlocks(markdown: string): Block[] {
-  const lines = markdown.split('\n')
+  const lines = markdown.split(/\r\n?|\n/)
   const blocks: Block[] = []
   let i = 0
 
@@ -120,8 +121,11 @@ function parseBlocks(markdown: string): Block[] {
       continue
     }
 
-    // Paragraph — collect until blank line
-    const paraLines: string[] = []
+    // Paragraph — collect until blank line. The first line is taken whatever it
+    // holds: an empty heading matches nothing above, and skipping it here too
+    // would leave this loop stuck on it forever.
+    const paraLines: string[] = [line]
+    i++
     while (i < lines.length && lines[i].trim() !== '' && !/^(#{1,3}\s|[-*]\s|\d+\.\s|```)/.test(lines[i])) {
       paraLines.push(lines[i])
       i++

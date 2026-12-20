@@ -1,5 +1,11 @@
 {
   "git": {
     "deploymentEnabled": false
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/fathom-refresh",
+      "schedule": "0 3 * * *"
+    }
+  ]
 }

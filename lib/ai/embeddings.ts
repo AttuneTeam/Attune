@@ -1,5 +1,6 @@
 import OpenAI from 'openai'
 import { extractPlainText } from './prompts'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient } from '@/lib/supabase/server'
 import type { Json } from '@/lib/supabase/types'
 
@@ -28,7 +29,15 @@ export function chunkText(text: string): string[] {
   return chunks.filter((c) => c.length > 20)  // skip tiny fragments
 }
 
-export async function embedInteraction(interactionId: string, jsonNotes: Json): Promise<void> {
+/**
+ * `context` is for callers with no browser session: it supplies the client and
+ * the organisation, which would otherwise both come from the request.
+ */
+export async function embedInteraction(
+  interactionId: string,
+  jsonNotes: Json,
+  context?: { supabase: SupabaseClient; organizationId: string },
+): Promise<void> {
   const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
   const text = extractPlainText(jsonNotes)
   if (!text || text.length < 20) return
@@ -36,7 +45,7 @@ export async function embedInteraction(interactionId: string, jsonNotes: Json): 
   const chunks = chunkText(text)
   if (chunks.length === 0) return
 
-  const supabase = await createClient()
+  const supabase = context?.supabase ?? (await createClient())
 
   // Delete old embeddings for this interaction
   await supabase.from('embeddings').delete().eq('interaction_id', interactionId)
@@ -49,9 +58,11 @@ export async function embedInteraction(interactionId: string, jsonNotes: Json): 
 
   const rows = chunks.map((content, i) => ({
     interaction_id: interactionId,
+    ...(context && { organization_id: context.organizationId }),
     content,
     content_vector: embeddingResponse.data[i].embedding,
   }))
 
-  await supabase.from('embeddings').insert(rows)
+  const { error } = await supabase.from('embeddings').insert(rows)
+  if (error) throw new Error('Could not save embeddings')
 }

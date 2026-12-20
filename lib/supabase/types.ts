@@ -693,3 +693,30 @@ export type InteractionInitiativeSignal = {
   manager_id: string
   created_at: string
 }
+
+/** A recording from Fathom (migration 050). `*_encrypted` is AES-256-GCM text. */
+export type FathomMeetingRow = {
+  id: string
+  recording_id: number
+  webhook_id: string | null
+  manager_id: string
+  organization_id: string | null
+  member_id: string | null
+  interaction_id: string | null
+  title: string | null
+  started_at: string | null
+  ended_at: string | null
+  url: string | null
+  share_url: string | null
+  invitees: Array<{ name: string | null; email: string | null }>
+  summary_encrypted: string | null
+  transcript_encrypted: string | null
+  action_items_encrypted: string | null
+  payload_encrypted: string
+  /** Provisional until `processed_at` is set. */
+  status: 'matched' | 'unmatched' | 'ignored'
+  processing_started_at: string | null
+  processed_at: string | null
+  created_at: string
+  updated_at: string
+}

@@ -67,6 +67,86 @@ bypasses RLS and would make every assertion pass vacuously.
 > **Note:** `npm run check` currently exits 1 on pre-existing ESLint errors unrelated to
 > tests. Type checking and tests are clean.
 
+## Fathom 1:1 ingestion
+
+Each user connects their own Fathom account from their account page. Fathom then sends
+every recording they finish to a webhook address of their own. If the only other
+attendee is one of their team members, Attune files it as an interaction with Fathom's
+summary as the notes, imports the action items, and runs the same analysis as the
+**Process** button. Anything else is stored as `unmatched` and not analysed.
+
+Only Fathom's summary is sent to OpenAI, never the transcript. API keys, transcripts,
+stored summaries and raw payloads are encrypted with `FATHOM_ENCRYPTION_KEY`. The
+summary and action items copied into the interaction are not, so other members of that
+organisation can read them like any other interaction.
+
+### 1. Set up the server (once)
+
+Set these in `.env.local`, and in Vercel for production. See `.env.example`.
+
+- `FATHOM_ENCRYPTION_KEY`: generate it with `openssl rand -base64 32`, keep a copy, and
+  use the same one everywhere that shares a database.
+- `SUPABASE_SERVICE_ROLE_KEY`: webhooks arrive without a signed-in user.
+- `NEXT_PUBLIC_APP_URL`: the public `https` address Fathom should send recordings to.
+- `OPENAI_API_KEY`: analysis for every connected user runs on this account.
+
+### 2. Connect Fathom (each user)
+
+In Fathom, open User Settings, API Access and create an API key. In Attune, open your
+account page, choose **Connect** next to Fathom, paste the key and check the email
+matches your Fathom account and calendar invites. Attune registers the webhook for you.
+Team members need the email they use on calendar invites.
+
+To change the key or email, disconnect and connect again. Disconnecting removes the
+webhook and the saved key, and keeps the 1:1s already imported.
+
+### Testing locally
+
+```bash
+ngrok http 3000
+```
+
+Set `NEXT_PUBLIC_APP_URL` to the `https` address ngrok prints, run `npm run dev`, then
+connect Fathom as above. Disconnect when you finish, or Fathom keeps sending to it.
+
+### 3. Import past 1:1s
+
+**Import last 30 days** on the account page covers recent ones. If there are many, some
+may be left over; choose it again after ten minutes to continue. For longer periods, use
+the script:
+
+```bash
+npm run fathom:backfill -- --user me@example.com --since 2026-01-01
+npm run fathom:backfill -- --user me@example.com --since 2026-01-01 --member person@example.com
+```
+
+It prints which database it is writing to, taken from `.env.local`. To import into
+production, put the production values in `.env.fathom-prod` and run the command below.
+Do not call it `.env.production.local`: Next.js loads that name by itself, which would
+point local builds at production.
+
+```bash
+npx tsx --env-file=.env.fathom-prod scripts/fathom-backfill.ts --user me@example.com --since 2026-01-01
+```
+
+Both are safe to repeat. They also pick up meetings whose processing failed, and
+unmatched ones whose attendee has since been added. Recordings from the last day that
+Fathom is still processing are left for the webhook (`notReady`). Every new 1:1 is
+analysed, which uses OpenAI credit, so try a recent `--since` first.
+
+### 4. Check it end to end
+
+Record a two-minute call whose calendar invite has only you and one team member, and wait
+for Fathom to finish processing it. The server logs should show
+`Fathom meeting <id>: matched`, and the 1:1 should appear under Interactions.
+
+> Fathom's "Send test payload" button reports success even when the endpoint returns an
+> error. Check Attune's logs instead.
+
+To pick up edits made in Fathom afterwards, set `FATHOM_REFRESH_ENABLED=true` and
+`CRON_SECRET`. A nightly job then re-checks the last 7 days for every connected user.
+Notes you have edited in Attune are never replaced.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

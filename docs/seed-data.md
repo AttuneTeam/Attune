@@ -24,7 +24,7 @@ npm run db:dump
 
 Writes `supabase/seed.sql` with INSERT statements for all `public` schema tables.
 
-**Excluded tables:** `embeddings` and `knowledge_chunks` — these hold 1536-dimension float vectors (~6 KB each). They are large and must be regenerated after seeding anyway (see Step 4).
+**Excluded tables:** `embeddings` and `knowledge_chunks` — these hold 1536-dimension float vectors (~6 KB each). They are large and must be regenerated after seeding anyway (see Step 4). `fathom_meetings` is also excluded, because it holds recordings of private conversations.
 
 The file is wrapped in `SET session_replication_role = 'replica'` / `RESET ...` so FK constraints are suspended during bulk insert.
 

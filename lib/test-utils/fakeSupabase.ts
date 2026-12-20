@@ -22,10 +22,10 @@ export type QueryResult = {
 
 export type RecordedQuery = {
   table: string
-  op: "select" | "insert" | "update" | "delete"
+  op: "select" | "insert" | "update" | "upsert" | "delete"
   /** Column list passed to .select(), if any. */
   select: string | null
-  /** Row(s) handed to .insert() or .update(). */
+  /** Row(s) handed to .insert(), .update() or .upsert(). */
   payload: unknown
   filters: Array<{ column: string; value: unknown }>
   orders: Array<{ column: string; ascending?: boolean }>
@@ -49,18 +49,22 @@ export type FakeSupabaseOptions = {
 /**
  * `results` may be a single result reused by every query, or a queue consumed
  * one query at a time — which is what lets a route that looks up a parent and
- * then inserts be driven through both steps.
+ * then inserts be driven through both steps. Pass a function when the order of
+ * queries is not the point and the answer depends on what was asked.
  */
 export function fakeSupabase(
-  results: QueryResult | QueryResult[],
+  results: QueryResult | QueryResult[] | ((query: RecordedQuery) => QueryResult),
   options: FakeSupabaseOptions = {},
 ): FakeSupabase {
   const queries: RecordedQuery[] = []
   const rpcs: RecordedRpc[] = []
   const queue = Array.isArray(results) ? [...results] : null
-  const single = Array.isArray(results) ? null : results
+  const single = Array.isArray(results) || typeof results === "function" ? null : results
 
-  const nextResult = (): QueryResult => {
+  const nextResult = (record?: RecordedQuery): QueryResult => {
+    if (typeof results === "function") {
+      return record ? results(record) : { data: null, error: null }
+    }
     if (single) return single
     return (
       queue!.shift() ?? {
@@ -86,6 +90,11 @@ export function fakeSupabase(
         record.payload = payload
         return chain
       },
+      upsert(payload: unknown) {
+        record.op = "upsert"
+        record.payload = payload
+        return chain
+      },
       delete() {
         record.op = "delete"
         return chain
@@ -96,6 +105,16 @@ export function fakeSupabase(
       },
       in(column: string, value: unknown) {
         record.filters.push({ column, value })
+        return chain
+      },
+      // Negative filters and limits are accepted but not recorded.
+      neq() {
+        return chain
+      },
+      not() {
+        return chain
+      },
+      limit() {
         return chain
       },
       order(column: string, opts?: { ascending?: boolean }) {
@@ -114,7 +133,7 @@ export function fakeSupabase(
         onfulfilled?: ((value: QueryResult) => TResult1 | PromiseLike<TResult1>) | null,
         onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
       ): PromiseLike<TResult1 | TResult2> {
-        return Promise.resolve(nextResult()).then(onfulfilled, onrejected)
+        return Promise.resolve(nextResult(record)).then(onfulfilled, onrejected)
       },
     }
     return chain
