@@ -4,6 +4,7 @@ import { listMeetings } from "./client";
 import { processMeeting, syncMeeting, type IngestContext } from "./ingest";
 import { normaliseEmail } from "./matching";
 import { parseFathomMeeting } from "./payload";
+import { separateOlderImports } from "./separate";
 
 const REFRESH_WINDOW_MS = 7 * 86_400_000;
 
@@ -38,8 +39,14 @@ async function syncSince(
     notReady: 0,
     skipped: 0,
     deferred: 0,
+    separated: 0,
     failed: 0,
   };
+  // Not limited to the period asked for: every older import should be tidied.
+  const older = await separateOlderImports(ctx, { log, outOfTime });
+  counts.separated = older.separated;
+  counts.failed += older.failed;
+
   const pending: Array<{ id: string; startedAt: string }> = [];
   const wanted = normaliseEmail(member ?? null);
 

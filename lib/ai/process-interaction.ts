@@ -4,8 +4,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { errorLabel } from "@/lib/errors";
 import type { Json } from "@/lib/supabase/types";
+import { combineNotes } from "./combine-notes";
 import { embedInteraction } from "./embeddings";
-import type { TiptapDoc } from "./markdownToTiptap";
+import { markdownToTiptapJson, type TiptapDoc } from "./markdownToTiptap";
 import { foldPersona } from "./member-persona";
 import {
   extractPlainText,
@@ -45,7 +46,7 @@ type RecentInteraction = {
 type AnalysisOptions = {
   interactionId: string;
   managerId: string;
-  /** Analysed together with the saved notes, but never written over them. */
+  /** Private to the manager: analysed with the saved notes, but never saved or searchable. */
   extraNotes?: TiptapDoc;
   /** Off for old meetings, where a "check in soon" reminder makes no sense. */
   allowEscalation?: boolean;
@@ -53,15 +54,6 @@ type AnalysisOptions = {
 
 const average = (scores: number[]) =>
   scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
-
-function combineNotes(saved: Json | null, extra?: TiptapDoc): Json | null {
-  if (!extra) return saved;
-  const savedContent =
-    saved && typeof saved === "object" && !Array.isArray(saved) && Array.isArray(saved.content)
-      ? saved.content
-      : [];
-  return { type: "doc", content: [...savedContent, ...(extra.content as Json[])] };
-}
 
 /**
  * Runs the interaction agent: summary, coaching questions, sentiment check and,
@@ -170,8 +162,14 @@ export async function startInteractionAnalysis(
           .eq("id", interactionId);
         if (error) throw new Error("Could not save the interaction summary");
         summarised = true;
+        // Search is shared with the organisation, so it gets the analysis of
+        // any extra notes rather than the notes themselves.
+        const searchable = combineNotes(
+          interaction.raw_json_notes,
+          extraNotes && markdownToTiptapJson(object.summary),
+        );
         runInBackground("Embedding", () =>
-          embedInteraction(interactionId, notes, { supabase, organizationId }),
+          embedInteraction(interactionId, searchable, { supabase, organizationId }),
         );
         return object;
       },

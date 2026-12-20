@@ -168,10 +168,10 @@ export function FathomIntegration({
                 </p>
               </div>
               <p className="text-xs text-muted-foreground">
-                Attune stores every meeting you record, encrypted and readable only by you. When it
-                is a 1:1 with one of your team members, Fathom&apos;s summary and action items are
-                added to your interactions, where others in that organisation can see them. The
-                summary is analysed by OpenAI. The transcript is not.
+                Attune stores every meeting you record, encrypted and readable only by you. For a
+                1:1 with one of your team members, it also adds an interaction with Fathom&apos;s
+                action items and Attune&apos;s analysis, which others in that organisation can see.
+                The summary is analysed by OpenAI. The transcript is not.
               </p>
               <DialogFooter>
                 <Button type="submit" disabled={pending !== null}>

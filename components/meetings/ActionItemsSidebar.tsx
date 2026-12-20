@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -39,6 +40,12 @@ const StatusIcon = ({ status }: { status: string }) => {
   const Icon = opt.icon;
   return <Icon className={`h-3.5 w-3.5 ${opt.className}`} />;
 };
+
+const FathomBadge = () => (
+  <Badge variant="outline" className="mt-1 text-xs font-normal text-muted-foreground">
+    Fathom
+  </Badge>
+);
 
 interface Member {
   id: string;
@@ -196,6 +203,7 @@ export function ActionItemsSidebar({
                             {item.description}
                           </p>
                         )}
+                        {item.source === "fathom" && <FathomBadge />}
                         {item.due_date && (
                           <p className={`text-xs mt-0.5 ${overdue ? "text-destructive" : "text-muted-foreground"}`}>
                             Due {format(parseISO(item.due_date), "MMM d")}
@@ -256,6 +264,7 @@ export function ActionItemsSidebar({
                           {item.description}
                         </p>
                       )}
+                      {item.source === "fathom" && <FathomBadge />}
                       {item.due_date && (
                         <p className={`text-xs mt-0.5 ${overdue ? "text-destructive" : "text-muted-foreground"}`}>
                           Due {format(parseISO(item.due_date), "MMM d")}

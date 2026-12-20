@@ -151,7 +151,11 @@ describe("startInteractionAnalysis", () => {
     const summaryPrompt = mocks.generateObject.mock.calls[0][0].prompt;
     expect(summaryPrompt).toContain("word word");
     expect(summaryPrompt).toContain("Fathom recap goes here");
-    expect(JSON.stringify(mocks.embedInteraction.mock.calls[0][1])).toContain("Fathom recap");
+    // Search is shared with the organisation, so it gets the analysis instead.
+    const searchable = JSON.stringify(mocks.embedInteraction.mock.calls[0][1]);
+    expect(searchable).toContain("word word");
+    expect(searchable).toContain("Summary");
+    expect(searchable).not.toContain("Fathom recap");
     const saved = queries.filter((q) => q.table === "interactions" && q.op === "update");
     expect(saved).toHaveLength(1);
     expect(saved[0].payload).toEqual({

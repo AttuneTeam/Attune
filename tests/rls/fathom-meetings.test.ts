@@ -3,6 +3,8 @@ import { decryptText, encryptText } from "@/lib/fathom/encryption";
 import type { IngestContext } from "@/lib/fathom/ingest";
 import { processMeeting, storeNewMeeting, syncMeeting } from "@/lib/fathom/ingest";
 import { parseFathomMeeting } from "@/lib/fathom/payload";
+import { loadFathomRecordings } from "@/lib/fathom/recordings";
+import { separateOlderImports } from "@/lib/fathom/separate";
 import { extractPlainText } from "@/lib/ai/prompts";
 import { markdownToTiptapJson } from "@/lib/ai/markdownToTiptap";
 import { adminClient, createTenant, isStackAvailable, SKIP_MESSAGE, type Tenant } from "./harness";
@@ -13,6 +15,8 @@ if (!isStackAvailable()) console.warn(SKIP_MESSAGE);
 // Ingestion is real down to Postgres. Only the AI behind it is replaced.
 const analysis = vi.hoisted(() => ({ start: vi.fn(), settle: vi.fn() }));
 vi.mock("@/lib/ai/process-interaction", () => ({ startInteractionAnalysis: analysis.start }));
+const embed = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ai/embeddings", () => ({ embedInteraction: embed }));
 
 const SUMMARY = "## Topics\n- Roadmap risks";
 let nextRecordingId = Date.now();
@@ -43,6 +47,7 @@ suite("Fathom meetings", () => {
   });
 
   beforeEach(() => {
+    embed.mockReset().mockResolvedValue(undefined);
     analysis.settle.mockReset().mockResolvedValue(undefined);
     analysis.start.mockReset().mockResolvedValue({ status: "started", settle: analysis.settle });
   });
@@ -156,7 +161,7 @@ suite("Fathom meetings", () => {
   });
 
   describe("processing", () => {
-    it("turns a matched meeting into an interaction with notes and action items", async () => {
+    it("turns a matched meeting into an interaction with labelled action items, leaving the notes empty", async () => {
       const id = await store(payload({ recording_end_time: null }));
       expect(await processMeeting(ctx, id)).toBe("matched");
 
@@ -172,26 +177,35 @@ suite("Fathom meetings", () => {
         status: "completed",
         title: "Weekly 1:1",
       });
-      expect(extractPlainText(interaction.raw_json_notes)).toContain("Roadmap risks");
+      expect(interaction.raw_json_notes).toBeNull();
 
       const { data: items } = await ctx.supabase
         .from("action_items")
-        .select("description, status, assignee_id, user_id")
+        .select("description, status, assignee_id, user_id, source")
         .eq("interaction_id", interaction.id)
         .order("description");
       expect(items).toEqual([
-        { description: "Book the room", status: "done", assignee_id: null, user_id: a.userId },
+        {
+          description: "Book the room",
+          status: "done",
+          assignee_id: null,
+          user_id: a.userId,
+          source: "fathom",
+        },
         {
           description: "Send the doc",
           status: "open",
           assignee_id: a.seed.memberId,
           user_id: a.userId,
+          source: "fathom",
         },
       ]);
       expect(analysis.start).toHaveBeenCalledWith(
         ctx.supabase,
         expect.objectContaining({ interactionId: interaction.id, managerId: a.userId }),
       );
+      const { extraNotes } = analysis.start.mock.calls[0][1];
+      expect(extractPlainText(extraNotes)).toContain("Roadmap risks");
     });
 
     it("leaves a group meeting unmatched and does not analyse it", async () => {
@@ -280,6 +294,112 @@ suite("Fathom meetings", () => {
     });
   });
 
+  describe("showing a recording on its interaction", () => {
+    const load = (t: Tenant, interactionId: string) =>
+      loadFathomRecordings(t.client, { interactionId, managerId: t.userId });
+    beforeEach(() => vi.stubEnv("FATHOM_ENCRYPTION_KEY", ctx.encryptionKey.toString("base64")));
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("gives its manager the summary and a link, and anyone else nothing", async () => {
+      const id = await store(payload({ url: "https://fathom.video/calls/1" }));
+      await processMeeting(ctx, id);
+      const { interaction_id } = await row("fathom_meetings", id);
+      expect(await load(a, interaction_id)).toEqual([
+        { id, url: "https://fathom.video/calls/1", summary: SUMMARY },
+      ]);
+      expect(await load(b, interaction_id)).toEqual([]);
+    });
+
+    it("still returns the recording when its summary cannot be read", async () => {
+      const id = await store(payload());
+      await processMeeting(ctx, id);
+      vi.stubEnv("FATHOM_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { interaction_id } = await row("fathom_meetings", id);
+      expect(await load(a, interaction_id)).toMatchObject([{ id, summary: null }]);
+      expect(error).toHaveBeenCalled();
+      error.mockRestore();
+    });
+  });
+
+  describe("tidying 1:1s imported before summaries were kept apart", () => {
+    /** The state the first version left: the summary as notes, nothing labelled. */
+    const importedBefore = async (notes: unknown = markdownToTiptapJson(SUMMARY)) => {
+      const id = await store(payload());
+      await processMeeting(ctx, id);
+      const { interaction_id, organization_id } = await row("fathom_meetings", id);
+      const db = ctx.supabase;
+      await db.from("fathom_meetings").update({ notes_separated: false }).eq("id", id);
+      await db
+        .from("interactions")
+        .update({ raw_json_notes: notes, ai_summary: "Short analysis" })
+        .eq("id", interaction_id);
+      await db.from("action_items").update({ source: null }).eq("interaction_id", interaction_id);
+      await db.from("action_items").insert({
+        interaction_id,
+        organization_id,
+        user_id: a.userId,
+        description: "Typed by me",
+      });
+      const chunk = await db
+        .from("embeddings")
+        .insert({ interaction_id, organization_id, content: "Roadmap risks" });
+      expect(chunk.error).toBeNull();
+      return { id, interactionId: interaction_id as string };
+    };
+    const tidy = () => separateOlderImports(ctx, { log: () => {}, outOfTime: () => false });
+
+    it("clears copied notes, labels Fathom's items and removes the summary from search", async () => {
+      const { id, interactionId } = await importedBefore();
+      expect(await tidy()).toEqual({ separated: 1, failed: 0 });
+
+      expect((await row("interactions", interactionId)).raw_json_notes).toBeNull();
+      const { data: items } = await ctx.supabase
+        .from("action_items")
+        .select("description, source")
+        .eq("interaction_id", interactionId)
+        .order("description");
+      expect(items).toEqual([
+        { description: "Book the room", source: "fathom" },
+        { description: "Send the doc", source: "fathom" },
+        { description: "Typed by me", source: null },
+      ]);
+      const chunks = await ctx.supabase
+        .from("embeddings")
+        .select("content")
+        .eq("interaction_id", interactionId);
+      expect(chunks.data).toEqual([]);
+      expect(extractPlainText(embed.mock.calls[0][1])).toBe("Short analysis");
+      expect((await row("fathom_meetings", id)).notes_separated).toBe(true);
+      expect(await tidy()).toEqual({ separated: 0, failed: 0 });
+    });
+
+    it("keeps notes the manager has added to", async () => {
+      const mixed = markdownToTiptapJson(`${SUMMARY}\n\nMy own thought`);
+      const { interactionId } = await importedBefore(mixed);
+      await tidy();
+      expect((await row("interactions", interactionId)).raw_json_notes).toEqual(mixed);
+    });
+
+    it("tries again next time if search could not be updated", async () => {
+      const { interactionId } = await importedBefore();
+      embed.mockRejectedValueOnce(new Error("model down"));
+      expect(await tidy()).toEqual({ separated: 0, failed: 1 });
+      expect(await tidy()).toEqual({ separated: 1, failed: 0 });
+      expect((await row("interactions", interactionId)).raw_json_notes).toBeNull();
+    });
+
+    it("leaves other users' recordings alone", async () => {
+      const { id } = await importedBefore();
+      const other = { ...ctx, managerId: b.userId, ownerEmail: b.email };
+      expect(
+        await separateOlderImports(other, { log: () => {}, outOfTime: () => false }),
+      ).toEqual({ separated: 0, failed: 0 });
+      expect((await row("fathom_meetings", id)).notes_separated).toBe(false);
+      await tidy();
+    });
+  });
+
   describe("syncing from the API", () => {
     it("reports a new meeting as pending and an unchanged one as unchanged", async () => {
       const raw = payload();
@@ -307,7 +427,7 @@ suite("Fathom meetings", () => {
       expect((await row("fathom_meetings", id!)).member_id).toBe(member!.id);
     });
 
-    it("updates untouched notes and re-analyses when Fathom's summary was edited", async () => {
+    it("re-analyses, without touching the notes, when Fathom's summary was edited", async () => {
       const raw = payload();
       const { id } = await sync(raw);
       await processMeeting(ctx, id!);
@@ -315,8 +435,9 @@ suite("Fathom meetings", () => {
 
       const edited = { ...raw, default_summary: { markdown_formatted: "Edited recap" } };
       expect((await sync(edited)).outcome).toBe("refreshed");
-      expect(extractPlainText((await interactionOf(id!)).raw_json_notes)).toBe("Edited recap");
+      expect((await interactionOf(id!)).raw_json_notes).toBeNull();
       expect(analysis.start.mock.calls[0][1].allowEscalation).toBe(false);
+      expect(extractPlainText(analysis.start.mock.calls[0][1].extraNotes)).toBe("Edited recap");
       expect((await sync(edited)).outcome).toBe("unchanged");
     });
 

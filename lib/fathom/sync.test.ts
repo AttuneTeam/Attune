@@ -3,6 +3,8 @@ import type { IngestContext } from "./ingest";
 
 const mocks = vi.hoisted(() => ({ syncMeeting: vi.fn(), processMeeting: vi.fn() }));
 vi.mock("./ingest", () => mocks);
+const separate = vi.hoisted(() => vi.fn());
+vi.mock("./separate", () => ({ separateOlderImports: separate }));
 
 const ctx = { ownerEmail: "owner@example.test", managerId: "manager-1" } as IngestContext;
 const meeting = (id: number, day: string, email = "alex@example.test") => ({
@@ -19,6 +21,7 @@ describe("syncing from the Fathom API", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    separate.mockResolvedValue({ separated: 0, failed: 0 });
     fetchSpy = vi.fn();
     log = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
@@ -51,6 +54,13 @@ describe("syncing from the Fathom API", () => {
       [ctx, "id-3", { allowEscalation: false }],
     ]);
     expect(result).toMatchObject({ fetched: 3, matched: 3, failed: 0 });
+  });
+
+  it("also tidies older imports, whatever their date", async () => {
+    separate.mockResolvedValue({ separated: 2, failed: 1 });
+    serve([]);
+    expect(await backfill()).toMatchObject({ fetched: 0, separated: 2, failed: 1 });
+    expect(separate).toHaveBeenCalledWith(ctx, expect.objectContaining({ log }));
   });
 
   it("does not process meetings that are already up to date", async () => {
