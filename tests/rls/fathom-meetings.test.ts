@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { encryptText } from "@/lib/fathom/encryption";
+import { decryptText, encryptText } from "@/lib/fathom/encryption";
 import type { IngestContext } from "@/lib/fathom/ingest";
 import { processMeeting, storeNewMeeting, syncMeeting } from "@/lib/fathom/ingest";
 import { parseFathomMeeting } from "@/lib/fathom/payload";
@@ -50,8 +50,8 @@ suite("Fathom meetings", () => {
   const payload = (overrides: Record<string, unknown> = {}) => ({
     recording_id: nextRecordingId++,
     title: "Weekly 1:1",
-    // Far apart, so no test's meeting lands on the same day as another's.
-    recording_start_time: new Date(Date.UTC(2020, 0, 1) + (nextRecordingId % 2000) * 3 * 86_400_000).toISOString(),
+    // Long past, and far apart so that no two tests share a day.
+    recording_start_time: new Date(Date.UTC(2005, 0, 1) + (nextRecordingId % 2000) * 3 * 86_400_000).toISOString(),
     calendar_invitees: [{ email: a.email }, { email: reportEmail }],
     default_summary: { markdown_formatted: SUMMARY },
     action_items: [
@@ -235,6 +235,18 @@ suite("Fathom meetings", () => {
       expect(extractPlainText(extraNotes)).toContain("Roadmap risks");
     });
 
+    it("ignores a team member planted under the manager's name in someone else's organisation", async () => {
+      const planted = await b.client
+        .from("team_members")
+        .insert({ manager_id: a.userId, name: "Planted", email: "planted@example.test" });
+      // If this starts failing with 42501, the gap is closed at the source.
+      expect(planted.error).toBeNull();
+      const id = await store(
+        payload({ calendar_invitees: [{ email: a.email }, { email: "planted@example.test" }] }),
+      );
+      expect(await processMeeting(ctx, id)).toBe("unmatched");
+    });
+
     it("does not send the transcript to the analysis", async () => {
       const id = await store(
         payload({ transcript: [{ speaker: null, text: "TRANSCRIPT-WORDS", timestamp: null }] }),
@@ -325,6 +337,67 @@ suite("Fathom meetings", () => {
       await sync(edited);
       expect(await processMeeting(ctx, id!)).toBe("skipped");
       expect((await row("fathom_meetings", id!)).interaction_id).toBeNull();
+    });
+
+    it("leaves a recent recording for the webhook until Fathom has finished it", async () => {
+      const unfinished = payload({
+        recording_start_time: new Date(Date.now() - 3_600_000).toISOString(),
+        default_summary: null,
+      });
+      expect(await sync(unfinished)).toEqual({ id: null, outcome: "notReady" });
+      // So the webhook is not mistaken for a repeat when it arrives complete.
+      const finished = { ...unfinished, default_summary: { markdown_formatted: SUMMARY } };
+      expect(await store(finished, "msg-late")).toBeTruthy();
+    });
+
+    it("accepts an old recording that never got a summary", async () => {
+      expect((await sync(payload({ default_summary: null }))).outcome).toBe("pending");
+    });
+
+    const contentOf = async (id: string) => {
+      const meeting = await row("fathom_meetings", id);
+      const read = (column: string) => decryptText(meeting[column], ctx.encryptionKey);
+      return {
+        summary: read("summary_encrypted"),
+        transcript: read("transcript_encrypted"),
+        payload: read("payload_encrypted"),
+      };
+    };
+
+    it.each([
+      ["a processed", true],
+      ["an unprocessed", false],
+    ])("never replaces stored content of %s meeting with nothing", async (_label, processed) => {
+      const raw = payload({ transcript: [{ speaker: null, text: "Hello", timestamp: null }] });
+      const { id } = await sync(raw);
+      if (processed) await processMeeting(ctx, id!);
+      const before = await contentOf(id!);
+
+      await sync({ ...raw, transcript: null, default_summary: null, action_items: null });
+      expect(await contentOf(id!)).toEqual(before);
+    });
+
+    it("imports action items added later, without bringing back deleted ones", async () => {
+      const raw = payload();
+      const { id } = await sync(raw);
+      await processMeeting(ctx, id!);
+      const interactionId = (await interactionOf(id!)).id;
+      await a.client
+        .from("action_items")
+        .delete()
+        .match({ interaction_id: interactionId, description: "Book the room" });
+
+      const result = await sync({
+        ...raw,
+        action_items: [...raw.action_items, { description: "New task", completed: false }],
+      });
+      expect(result.outcome).toBe("refreshed");
+      const { data } = await ctx.supabase
+        .from("action_items")
+        .select("description")
+        .eq("interaction_id", interactionId)
+        .order("description");
+      expect(data).toEqual([{ description: "New task" }, { description: "Send the doc" }]);
     });
 
     it("leaves an ignored meeting alone", async () => {

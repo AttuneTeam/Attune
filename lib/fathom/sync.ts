@@ -32,6 +32,7 @@ async function syncSince(
     refreshed: 0,
     unchanged: 0,
     ignored: 0,
+    notReady: 0,
     skipped: 0,
     failed: 0,
   };

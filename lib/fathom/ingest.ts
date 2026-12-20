@@ -20,6 +20,8 @@ const UNIQUE_VIOLATION = "23505";
 /** A claim older than this belongs to a worker that died. */
 const CLAIM_TIMEOUT_MS = 10 * 60_000;
 const SAME_DAY_MS = 12 * 60 * 60_000;
+/** How long to wait for Fathom to finish a recording before taking it as it is. */
+const UNFINISHED_WINDOW_MS = 24 * 60 * 60_000;
 
 type DbResult<T> = { data: T; error: { code?: string } | null };
 
@@ -90,14 +92,30 @@ async function claim(ctx: IngestContext, id: string): Promise<FathomMeetingRow |
   );
 }
 
+/**
+ * Limited to organisations the owner belongs to. manager_id alone is not proof:
+ * the database lets a user of another organisation create a team member under
+ * any manager's id, and a match there would hand them the meeting's summary.
+ */
 async function loadCandidates(ctx: IngestContext): Promise<MatchCandidate[]> {
+  const memberships = unwrap(
+    await ctx.supabase
+      .from("organization_memberships")
+      .select("organization_id, organizations!inner(archived_at)")
+      .eq("user_id", ctx.managerId)
+      .is("organizations.archived_at", null),
+    "load organisations",
+  );
   return (
     unwrap(
       await ctx.supabase
         .from("team_members")
-        .select("id, email, organization_id, organizations!inner(archived_at)")
+        .select("id, email, organization_id")
         .eq("manager_id", ctx.managerId)
-        .is("organizations.archived_at", null)
+        .in(
+          "organization_id",
+          (memberships ?? []).map((m) => m.organization_id),
+        )
         .not("email", "is", null),
       "load team members",
     ) ?? []
@@ -202,16 +220,18 @@ async function ensureInteraction(
   return created!.id;
 }
 
+function storedActionItems(ctx: IngestContext, meeting: FathomMeetingRow): FathomActionItem[] {
+  return meeting.action_items_encrypted
+    ? JSON.parse(decryptText(meeting.action_items_encrypted, ctx.encryptionKey))
+    : [];
+}
+
 async function importActionItems(
   ctx: IngestContext,
-  meeting: FathomMeetingRow,
+  items: FathomActionItem[],
   member: MatchCandidate,
   interactionId: string,
 ) {
-  if (!meeting.action_items_encrypted) return;
-  const items: FathomActionItem[] = JSON.parse(
-    decryptText(meeting.action_items_encrypted, ctx.encryptionKey),
-  );
   if (items.length === 0) return;
 
   // A retry must not add them a second time.
@@ -272,7 +292,7 @@ export async function processMeeting(
       organization_id: member.organization_id,
       interaction_id: interactionId,
     });
-    await importActionItems(ctx, meeting, member, interactionId);
+    await importActionItems(ctx, storedActionItems(ctx, meeting), member, interactionId);
     await onOneOnOneIngested(ctx, meetingId, options);
     await updateMeeting(ctx, meetingId, { processed_at: new Date().toISOString() });
     return "matched";
@@ -289,8 +309,36 @@ export async function processMeeting(
 export type SyncResult = {
   id: string | null;
   /** "pending" means the caller should now run processMeeting. */
-  outcome: "pending" | "refreshed" | "unchanged" | "ignored";
+  outcome: "pending" | "refreshed" | "unchanged" | "ignored" | "notReady";
 };
+
+function isUnfinished(meeting: FathomMeeting): boolean {
+  if (meeting.summaryMarkdown && meeting.transcript) return false;
+  return (
+    meeting.startedAt !== null && Date.now() - Date.parse(meeting.startedAt) < UNFINISHED_WINDOW_MS
+  );
+}
+
+/** Content that has gone missing is not an edit, so what is stored is kept. */
+function keepMissingContent(
+  content: ReturnType<typeof contentColumns>,
+  existing: FathomMeetingRow,
+  meeting: FathomMeeting,
+  hadActionItems: boolean,
+) {
+  const lost = {
+    summary: !meeting.summaryMarkdown && existing.summary_encrypted !== null,
+    transcript: !meeting.transcript && existing.transcript_encrypted !== null,
+    actionItems: meeting.actionItems.length === 0 && hadActionItems,
+  };
+  return {
+    ...content,
+    ...(lost.summary && { summary_encrypted: existing.summary_encrypted }),
+    ...(lost.transcript && { transcript_encrypted: existing.transcript_encrypted }),
+    ...(lost.actionItems && { action_items_encrypted: existing.action_items_encrypted }),
+    ...(Object.values(lost).some(Boolean) && { payload_encrypted: existing.payload_encrypted }),
+  };
+}
 
 /** Stores or updates a meeting fetched from the API, keyed on its recording id. */
 export async function syncMeeting(
@@ -313,6 +361,9 @@ export async function syncMeeting(
   let existing = await find();
   if (!existing) {
     if (onlyExisting) return { id: null, outcome: "ignored" };
+    // Storing it now would make the webhook, which brings the finished content,
+    // look like a repeat of a recording we already have.
+    if (isUnfinished(meeting)) return { id: null, outcome: "notReady" };
     const id = await storeNewMeeting(ctx, meeting, raw, null);
     if (id) return { id, outcome: "pending" };
     // The webhook stored it between the two queries.
@@ -323,7 +374,13 @@ export async function syncMeeting(
   const { id } = existing;
   if (existing.status === "ignored") return { id, outcome: "ignored" };
 
-  const content = contentColumns(ctx, meeting, raw);
+  const oldItems = storedActionItems(ctx, existing);
+  const content = keepMissingContent(
+    contentColumns(ctx, meeting, raw),
+    existing,
+    meeting,
+    oldItems.length > 0,
+  );
   if (!existing.processed_at || existing.status === "unmatched") {
     await updateMeeting(ctx, id, {
       ...content,
@@ -335,15 +392,28 @@ export async function syncMeeting(
 
   const decrypt = (value: string | null) => value && decryptText(value, ctx.encryptionKey);
   const oldSummary = decrypt(existing.summary_encrypted);
-  const summaryChanged = oldSummary !== meeting.summaryMarkdown;
+  const summaryChanged = !!meeting.summaryMarkdown && oldSummary !== meeting.summaryMarkdown;
   const transcriptChanged =
-    decrypt(existing.transcript_encrypted) !==
-    (meeting.transcript && JSON.stringify(meeting.transcript));
-  if (!summaryChanged && !transcriptChanged) return { id, outcome: "unchanged" };
+    !!meeting.transcript &&
+    decrypt(existing.transcript_encrypted) !== JSON.stringify(meeting.transcript);
+  const oldDescriptions = new Set(oldItems.map((item) => item.description));
+  const addedItems = meeting.actionItems.filter((item) => !oldDescriptions.has(item.description));
+  if (!summaryChanged && !transcriptChanged && addedItems.length === 0) {
+    return { id, outcome: "unchanged" };
+  }
 
-  // A summary that has gone missing is not an edit, so keep the one we have.
-  if (!meeting.summaryMarkdown) content.summary_encrypted = existing.summary_encrypted;
-
+  if (addedItems.length > 0 && existing.interaction_id && existing.member_id) {
+    const member: MatchCandidate = unwrap(
+      await ctx.supabase
+        .from("team_members")
+        .select("id, email, organization_id")
+        .eq("id", existing.member_id)
+        .eq("manager_id", ctx.managerId)
+        .single(),
+      "load the team member",
+    )!;
+    await importActionItems(ctx, addedItems, member, existing.interaction_id);
+  }
   if (summaryChanged && meeting.summaryMarkdown && existing.interaction_id) {
     await refreshNotes(ctx, existing.interaction_id, oldSummary, meeting.summaryMarkdown);
     await onOneOnOneIngested(ctx, id, {

@@ -78,7 +78,7 @@ analysed.
 Only Fathom's summary is sent to OpenAI, never the transcript. The transcript, the
 stored summary and the raw payload are encrypted with `FATHOM_ENCRYPTION_KEY`. The
 summary copied into the interaction is not, so other members of that organisation can
-read it like any other interaction.
+read it like any other interaction. The same goes for the imported action items.
 
 ### 1. Set the environment variables
 
@@ -112,14 +112,17 @@ npm run fathom:backfill -- --since 2026-01-01 --member person@example.com
 ```
 
 The script prints which database it is writing to, taken from `.env.local`. To import
-into production, put the production values in `.env.production.local` and run:
+into production, put the production values in `.env.fathom-prod` and run the command
+below. Do not call it `.env.production.local`: Next.js loads that name by itself, which
+would point local builds at production.
 
 ```bash
-npx tsx --env-file=.env.production.local scripts/fathom-backfill.ts --since 2026-01-01
+npx tsx --env-file=.env.fathom-prod scripts/fathom-backfill.ts --since 2026-01-01
 ```
 
 It is safe to re-run. It also picks up meetings whose processing failed, and unmatched
-ones whose attendee you have since added. Every new 1:1 is analysed, which uses OpenAI
+ones whose attendee you have since added. Recordings from the last day that Fathom is
+still processing are left for the webhook (`notReady`). Every new 1:1 is analysed, which uses OpenAI
 credit, so try a recent `--since` first.
 
 ### 4. Check it end to end
