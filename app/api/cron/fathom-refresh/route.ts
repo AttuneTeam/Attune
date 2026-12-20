@@ -1,9 +1,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { errorLabel } from "@/lib/errors";
-import { getIngestContext, requireEnv } from "@/lib/fathom/context";
-import { refreshRecentMeetings } from "@/lib/fathom/sync";
+import { refreshAllConnections } from "@/lib/fathom/connections";
+import { getServerContext } from "@/lib/fathom/context";
 
 export const maxDuration = 300;
+/** Leaves room to finish the 1:1 in progress before maxDuration. */
+const STOP_STARTING_AFTER_MS = 200_000;
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
@@ -17,10 +19,11 @@ export async function GET(request: Request) {
   if (process.env.FATHOM_REFRESH_ENABLED !== "true") return Response.json({ disabled: true });
 
   try {
-    const counts = await refreshRecentMeetings(await getIngestContext(), {
-      apiKey: requireEnv("FATHOM_API_KEY"),
+    const startedAt = Date.now();
+    const result = await refreshAllConnections(getServerContext(), {
+      outOfTime: () => Date.now() - startedAt > STOP_STARTING_AFTER_MS,
     });
-    return Response.json(counts);
+    return Response.json(result);
   } catch (error) {
     console.error("Fathom refresh failed:", errorLabel(error));
     return Response.json({ error: "Internal server error" }, { status: 500 });

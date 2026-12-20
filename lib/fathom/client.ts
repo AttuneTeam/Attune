@@ -23,13 +23,20 @@ export function retryDelayMs(headers: Headers, nowMs = Date.now()): number {
   return Math.max(1000, Math.ceil(seconds * 1000));
 }
 
+export class FathomApiError extends Error {
+  constructor(readonly statusCode: number) {
+    // Status only: an error body could echo meeting content.
+    super(`Fathom API request failed (${statusCode})`);
+    this.name = "FathomApiError";
+  }
+}
+
 async function request(url: URL, init: RequestInit, sleep: Sleep): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
     const response = await fetch(url.href, init);
-    if (response.ok) return response.json();
+    if (response.ok) return response.status === 204 ? null : response.json();
     if (response.status !== 429 || attempt === MAX_RETRIES) {
-      // Status only: an error body could echo meeting content.
-      throw new Error(`Fathom API request failed (${response.status})`);
+      throw new FathomApiError(response.status);
     }
     await sleep(retryDelayMs(response.headers));
   }
@@ -98,4 +105,18 @@ export async function createWebhook({
     defaultSleep,
   );
   return z.object({ id: z.string(), secret: z.string() }).parse(body);
+}
+
+export async function deleteWebhook({
+  apiKey,
+  webhookId,
+}: {
+  apiKey: string;
+  webhookId: string;
+}): Promise<void> {
+  await request(
+    new URL(`${BASE_URL}/webhooks/${encodeURIComponent(webhookId)}`),
+    { method: "DELETE", headers: { "X-Api-Key": apiKey } },
+    defaultSleep,
+  );
 }

@@ -1,11 +1,10 @@
 import { GET } from "./route";
 
-const mocks = vi.hoisted(() => ({ getIngestContext: vi.fn(), refreshRecentMeetings: vi.fn() }));
-vi.mock("@/lib/fathom/context", () => ({
-  getIngestContext: mocks.getIngestContext,
-  requireEnv: () => "test-key",
+const mocks = vi.hoisted(() => ({ refreshAllConnections: vi.fn() }));
+vi.mock("@/lib/fathom/context", () => ({ getServerContext: () => ({}) }));
+vi.mock("@/lib/fathom/connections", () => ({
+  refreshAllConnections: mocks.refreshAllConnections,
 }));
-vi.mock("@/lib/fathom/sync", () => ({ refreshRecentMeetings: mocks.refreshRecentMeetings }));
 
 const request = (authorization?: string) =>
   new Request("https://attune.test/api/cron/fathom-refresh", {
@@ -17,7 +16,7 @@ describe("GET /api/cron/fathom-refresh", () => {
     vi.resetAllMocks();
     vi.stubEnv("CRON_SECRET", "cron-secret");
     vi.stubEnv("FATHOM_REFRESH_ENABLED", "true");
-    mocks.refreshRecentMeetings.mockResolvedValue({ refreshed: 1, failed: 0 });
+    mocks.refreshAllConnections.mockResolvedValue({ refreshed: 1, failed: 0 });
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -29,7 +28,7 @@ describe("GET /api/cron/fathom-refresh", () => {
 
   it.each([undefined, "Bearer wrong", "cron-secret"])("rejects authorization %s", async (header) => {
     expect((await GET(request(header))).status).toBe(401);
-    expect(mocks.refreshRecentMeetings).not.toHaveBeenCalled();
+    expect(mocks.refreshAllConnections).not.toHaveBeenCalled();
   });
 
   it("rejects everyone when no cron secret is configured", async () => {
@@ -42,6 +41,6 @@ describe("GET /api/cron/fathom-refresh", () => {
     vi.stubEnv("FATHOM_REFRESH_ENABLED", "");
     const response = await GET(request("Bearer cron-secret"));
     expect(await response.json()).toEqual({ disabled: true });
-    expect(mocks.refreshRecentMeetings).not.toHaveBeenCalled();
+    expect(mocks.refreshAllConnections).not.toHaveBeenCalled();
   });
 });

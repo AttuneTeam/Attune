@@ -69,61 +69,70 @@ bypasses RLS and would make every assertion pass vacuously.
 
 ## Fathom 1:1 ingestion
 
-Fathom sends each finished recording to `POST /api/webhooks/fathom`. If the only
-attendee besides you is one of your team members, Attune files it as an interaction
-with Fathom's summary as the notes, imports the action items, and runs the same
-analysis as the **Process** button. Anything else is stored as `unmatched` and not
-analysed.
+Each user connects their own Fathom account from their account page. Fathom then sends
+every recording they finish to a webhook address of their own. If the only other
+attendee is one of their team members, Attune files it as an interaction with Fathom's
+summary as the notes, imports the action items, and runs the same analysis as the
+**Process** button. Anything else is stored as `unmatched` and not analysed.
 
-Only Fathom's summary is sent to OpenAI, never the transcript. The transcript, the
-stored summary and the raw payload are encrypted with `FATHOM_ENCRYPTION_KEY`. The
-summary copied into the interaction is not, so other members of that organisation can
-read it like any other interaction. The same goes for the imported action items.
+Only Fathom's summary is sent to OpenAI, never the transcript. API keys, transcripts,
+stored summaries and raw payloads are encrypted with `FATHOM_ENCRYPTION_KEY`. The
+summary and action items copied into the interaction are not, so other members of that
+organisation can read them like any other interaction.
 
-### 1. Set the environment variables
+### 1. Set up the server (once)
 
-Copy `.env.example` to `.env.local` and fill in the Supabase, OpenAI and Fathom
-sections. Set the same variables in Vercel for production. Generate the encryption key
-with `openssl rand -base64 32`, keep a copy, and use the same key everywhere that shares
-a database. Your team members need the email they use on calendar invites.
+Set these in `.env.local`, and in Vercel for production. See `.env.example`.
 
-### 2. Register the webhook
+- `FATHOM_ENCRYPTION_KEY`: generate it with `openssl rand -base64 32`, keep a copy, and
+  use the same one everywhere that shares a database.
+- `SUPABASE_SERVICE_ROLE_KEY`: webhooks arrive without a signed-in user.
+- `NEXT_PUBLIC_APP_URL`: the public `https` address Fathom should send recordings to.
+- `OPENAI_API_KEY`: analysis for every connected user runs on this account.
+
+### 2. Connect Fathom (each user)
+
+In Fathom, open User Settings, API Access and create an API key. In Attune, open your
+account page, choose **Connect** next to Fathom, paste the key and check the email
+matches your Fathom account and calendar invites. Attune registers the webhook for you.
+Team members need the email they use on calendar invites.
+
+To change the key or email, disconnect and connect again. Disconnecting removes the
+webhook and the saved key, and keeps the 1:1s already imported.
+
+### Testing locally
 
 ```bash
-npm run fathom:register-webhook -- https://<your-domain>/api/webhooks/fathom
+ngrok http 3000
 ```
 
-This prints the webhook's id and secret once. Set the secret as `FATHOM_WEBHOOK_SECRET`
-and redeploy (or restart the dev server). Each run registers another webhook, so delete
-any you no longer need in Fathom's settings.
-
-To test locally, expose the dev server and register the ngrok address instead:
-
-```bash
-npm run dev
-ngrok http 3000   # then register https://<id>.ngrok-free.app/api/webhooks/fathom
-```
+Set `NEXT_PUBLIC_APP_URL` to the `https` address ngrok prints, run `npm run dev`, then
+connect Fathom as above. Disconnect when you finish, or Fathom keeps sending to it.
 
 ### 3. Import past 1:1s
 
-```bash
-npm run fathom:backfill -- --since 2026-01-01
-npm run fathom:backfill -- --since 2026-01-01 --member person@example.com
-```
-
-The script prints which database it is writing to, taken from `.env.local`. To import
-into production, put the production values in `.env.fathom-prod` and run the command
-below. Do not call it `.env.production.local`: Next.js loads that name by itself, which
-would point local builds at production.
+**Import last 30 days** on the account page covers recent ones. If there are many, some
+may be left over; choose it again after ten minutes to continue. For longer periods, use
+the script:
 
 ```bash
-npx tsx --env-file=.env.fathom-prod scripts/fathom-backfill.ts --since 2026-01-01
+npm run fathom:backfill -- --user me@example.com --since 2026-01-01
+npm run fathom:backfill -- --user me@example.com --since 2026-01-01 --member person@example.com
 ```
 
-It is safe to re-run. It also picks up meetings whose processing failed, and unmatched
-ones whose attendee you have since added. Recordings from the last day that Fathom is
-still processing are left for the webhook (`notReady`). Every new 1:1 is analysed, which uses OpenAI
-credit, so try a recent `--since` first.
+It prints which database it is writing to, taken from `.env.local`. To import into
+production, put the production values in `.env.fathom-prod` and run the command below.
+Do not call it `.env.production.local`: Next.js loads that name by itself, which would
+point local builds at production.
+
+```bash
+npx tsx --env-file=.env.fathom-prod scripts/fathom-backfill.ts --user me@example.com --since 2026-01-01
+```
+
+Both are safe to repeat. They also pick up meetings whose processing failed, and
+unmatched ones whose attendee has since been added. Recordings from the last day that
+Fathom is still processing are left for the webhook (`notReady`). Every new 1:1 is
+analysed, which uses OpenAI credit, so try a recent `--since` first.
 
 ### 4. Check it end to end
 
@@ -135,8 +144,8 @@ for Fathom to finish processing it. The server logs should show
 > error. Check Attune's logs instead.
 
 To pick up edits made in Fathom afterwards, set `FATHOM_REFRESH_ENABLED=true` and
-`CRON_SECRET`. A nightly job then re-checks the last 7 days. Notes you have edited in
-Attune are never replaced.
+`CRON_SECRET`. A nightly job then re-checks the last 7 days for every connected user.
+Notes you have edited in Attune are never replaced.
 
 ## Learn More
 

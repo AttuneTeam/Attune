@@ -80,6 +80,19 @@ describe("syncing from the Fathom API", () => {
     expect(await backfill()).toMatchObject({ failed: 1 });
   });
 
+  it("stops starting new work at its deadline and says what is left", async () => {
+    serve([meeting(1, "2026-11-03"), meeting(2, "2026-11-04")]);
+    let calls = 0;
+    const result = await backfillMeetings(ctx, {
+      apiKey: "k",
+      since: new Date("2026-11-01"),
+      sleep,
+      log,
+      outOfTime: () => calls++ > 0,
+    });
+    expect(result).toMatchObject({ matched: 1, deferred: 1 });
+  });
+
   it("refreshes only known meetings from the last seven days", async () => {
     vi.useFakeTimers({ now: new Date("2026-12-20T03:00:00Z") });
     try {
@@ -98,8 +111,13 @@ describe("syncing from the Fathom API", () => {
 });
 
 describe("parseBackfillArgs", () => {
-  it("reads --since and --member", () => {
-    expect(parseBackfillArgs(["--since", "2026-01-31", "--member", "a@b.test"])).toEqual({
+  const user = ["--user", "me@b.test"];
+
+  it("reads --user, --since and --member", () => {
+    expect(
+      parseBackfillArgs([...user, "--since", "2026-01-31", "--member", "a@b.test"]),
+    ).toEqual({
+      user: "me@b.test",
       since: new Date("2026-01-31T00:00:00.000Z"),
       member: "a@b.test",
     });
@@ -108,11 +126,15 @@ describe("parseBackfillArgs", () => {
   it.each([[[]], [["--since", "soon"]], [["--since", "2026-02-31"]], [["--since", "01/02/2026"]]])(
     "rejects %j",
     (args) => {
-      expect(() => parseBackfillArgs(args)).toThrow("--since <YYYY-MM-DD>");
+      expect(() => parseBackfillArgs([...user, ...args])).toThrow("--since <YYYY-MM-DD>");
     },
   );
 
+  it("needs to know whose meetings to import", () => {
+    expect(() => parseBackfillArgs(["--since", "2026-01-31"])).toThrow("--user <email>");
+  });
+
   it("rejects a misspelt option rather than backfilling everyone", () => {
-    expect(() => parseBackfillArgs(["--since", "2026-01-31", "--membr", "a@b.test"])).toThrow();
+    expect(() => parseBackfillArgs([...user, "--since", "2026-01-31", "--membr", "a@b.test"])).toThrow();
   });
 });

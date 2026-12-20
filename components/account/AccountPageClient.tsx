@@ -10,6 +10,7 @@ import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
 import { CheckCircle2, GitBranch, Link2, Mail, KeyRound, Check, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { FathomIntegration } from "./FathomIntegration";
 import type { Profile } from "@/lib/supabase/types";
 
 function SectionCard({
@@ -47,11 +48,13 @@ export function AccountPageClient({
   profile,
   email,
   hasGoogleCalendar,
+  fathomEmail,
   availableRoles,
 }: {
   profile: Profile | null;
   email: string;
   hasGoogleCalendar: boolean;
+  fathomEmail: string | null;
   availableRoles: { id: string; title: string }[];
 }) {
   const [saving, setSaving] = useState(false);
@@ -260,6 +263,7 @@ export function AccountPageClient({
             </a>
           )}
         </div>
+        <FathomIntegration connectedAs={fathomEmail} accountEmail={email} />
       </SectionCard>
 
       {/* Save */}

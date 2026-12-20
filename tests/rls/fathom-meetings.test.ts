@@ -140,6 +140,13 @@ suite("Fathom meetings", () => {
       expect(await storeNewMeeting(ctx, parseFathomMeeting(raw)!, raw, "msg-second")).toBeNull();
     });
 
+    it("lets two users each store the same recording and webhook id", async () => {
+      const raw = payload();
+      await store(raw, "msg-shared");
+      const other = { ...ctx, managerId: b.userId, ownerEmail: b.email };
+      expect(await storeNewMeeting(other, parseFathomMeeting(raw)!, raw, "msg-shared")).toBeTruthy();
+    });
+
     it("processes a meeting once when two workers race for it", async () => {
       const id = await store(payload());
       const outcomes = await Promise.all([processMeeting(ctx, id), processMeeting(ctx, id)]);

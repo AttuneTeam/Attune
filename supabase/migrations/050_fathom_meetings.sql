@@ -1,3 +1,37 @@
+-- Fathom: each user's own connection, and the meetings it brings in.
+
+-- One connection per user, like Google Calendar, made with their own API key.
+-- The id is also the address of their webhook (/api/webhooks/fathom/<id>),
+-- because a Fathom delivery does not say whose account it came from.
+CREATE TABLE fathom_connections (
+  id                       uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  manager_id               uuid NOT NULL UNIQUE REFERENCES profiles(id) ON DELETE CASCADE,
+  -- Who to leave out when deciding whether a meeting was a 1:1.
+  calendar_email           text NOT NULL,
+  api_key_encrypted        text NOT NULL,
+  webhook_secret_encrypted text NOT NULL,
+  -- Fathom only reveals this on creation, and it is needed to disconnect.
+  fathom_webhook_id        text NOT NULL,
+  last_refreshed_at        timestamptz,
+  created_at               timestamptz NOT NULL DEFAULT now(),
+  updated_at               timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TRIGGER fathom_connections_updated_at
+  BEFORE UPDATE ON fathom_connections
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+
+ALTER TABLE fathom_connections ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "own_fathom_connection" ON fathom_connections
+  FOR SELECT USING (manager_id = auth.uid());
+
+-- Only what the account page shows. The credentials stay out of reach of the
+-- browser even in encrypted form, and only the service role can write.
+REVOKE ALL ON TABLE fathom_connections FROM anon, authenticated;
+GRANT SELECT (manager_id, calendar_email, created_at) ON TABLE fathom_connections TO authenticated;
+GRANT ALL ON TABLE fathom_connections TO service_role;
+
 -- Meetings recorded by Fathom: the private source record behind a 1:1.
 --
 -- A matched meeting also gets an `interactions` row, which is what the rest of
@@ -10,9 +44,9 @@
 
 CREATE TABLE fathom_meetings (
   id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  recording_id           bigint NOT NULL UNIQUE,
+  recording_id           bigint NOT NULL,
   -- Null for rows that came from the backfill rather than a webhook.
-  webhook_id             text UNIQUE,
+  webhook_id             text,
   manager_id             uuid NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
   -- Null until matched: the organisation is the matched team member's.
   organization_id        uuid REFERENCES organizations(id) ON DELETE CASCADE,
@@ -36,7 +70,10 @@ CREATE TABLE fathom_meetings (
   processing_started_at  timestamptz,
   processed_at           timestamptz,
   created_at             timestamptz NOT NULL DEFAULT now(),
-  updated_at             timestamptz NOT NULL DEFAULT now()
+  updated_at             timestamptz NOT NULL DEFAULT now(),
+  -- Per manager, so one user's recordings can never block another's.
+  UNIQUE (manager_id, recording_id),
+  UNIQUE (manager_id, webhook_id)
 );
 
 CREATE INDEX fathom_meetings_manager_idx ON fathom_meetings (manager_id, started_at DESC);

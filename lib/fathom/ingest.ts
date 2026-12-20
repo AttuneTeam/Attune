@@ -368,7 +368,7 @@ export async function syncMeeting(
     if (id) return { id, outcome: "pending" };
     // The webhook stored it between the two queries.
     existing = await find();
-    if (!existing) throw new Error("Recording is stored under another manager");
+    if (!existing) throw new Error("Meeting was removed while it was being stored");
   }
 
   const { id } = existing;

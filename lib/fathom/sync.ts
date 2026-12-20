@@ -12,6 +12,8 @@ type SyncOptions = {
   sleep?: (ms: number) => Promise<void>;
   /** Receives ids, counts and statuses only. Never meeting content. */
   log?: (line: string) => void;
+  /** Once true, no further meeting is started. The rest wait for the next run. */
+  outOfTime?: () => boolean;
 };
 
 async function syncSince(
@@ -23,6 +25,7 @@ async function syncSince(
     onlyExisting = false,
     sleep,
     log = console.log,
+    outOfTime = () => false,
   }: SyncOptions & { since: Date; member?: string; onlyExisting?: boolean },
 ) {
   const counts = {
@@ -34,6 +37,7 @@ async function syncSince(
     ignored: 0,
     notReady: 0,
     skipped: 0,
+    deferred: 0,
     failed: 0,
   };
   const pending: Array<{ id: string; startedAt: string }> = [];
@@ -70,7 +74,11 @@ async function syncSince(
 
   // Oldest first, so that personas and trends build up in the order things happened.
   pending.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-  for (const { id } of pending) {
+  for (const [index, { id }] of pending.entries()) {
+    if (outOfTime()) {
+      counts.deferred = pending.length - index;
+      break;
+    }
     try {
       const outcome = await processMeeting(ctx, id, { allowEscalation: false });
       counts[outcome]++;
@@ -99,15 +107,27 @@ export function refreshRecentMeetings(ctx: IngestContext, options: SyncOptions) 
   });
 }
 
-export function parseBackfillArgs(args: string[]): { since: Date; member?: string } {
+const BACKFILL_USAGE =
+  "Usage: npm run fathom:backfill -- --user <email> --since <YYYY-MM-DD> [--member <email>]";
+
+export function parseBackfillArgs(args: string[]): {
+  user: string;
+  since: Date;
+  member?: string;
+} {
   const { values } = parseArgs({
     args,
-    options: { since: { type: "string" }, member: { type: "string" } },
+    options: {
+      user: { type: "string" },
+      since: { type: "string" },
+      member: { type: "string" },
+    },
   });
+  if (!values.user) throw new Error(BACKFILL_USAGE);
   const since = new Date(`${values.since}T00:00:00.000Z`);
   // The round trip rejects dates like 31 February, which Date rolls forward.
   if (Number.isNaN(since.getTime()) || since.toISOString().slice(0, 10) !== values.since) {
-    throw new Error("Usage: npm run fathom:backfill -- --since <YYYY-MM-DD> [--member <email>]");
+    throw new Error(BACKFILL_USAGE);
   }
-  return { since, member: values.member };
+  return { user: values.user, since, member: values.member };
 }

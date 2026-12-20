@@ -3,7 +3,7 @@ import { POST } from "./route";
 
 const mocks = vi.hoisted(() => ({
   after: vi.fn(),
-  getIngestContext: vi.fn(),
+  loadConnection: vi.fn(),
   storeNewMeeting: vi.fn(),
   processMeeting: vi.fn(),
 }));
@@ -11,9 +11,10 @@ vi.mock("next/server", async (original) => ({
   ...(await original<typeof import("next/server")>()),
   after: mocks.after,
 }));
-vi.mock("@/lib/fathom/context", async (original) => ({
-  ...(await original<typeof import("@/lib/fathom/context")>()),
-  getIngestContext: mocks.getIngestContext,
+vi.mock("@/lib/fathom/context", () => ({ getServerContext: () => ({}) }));
+vi.mock("@/lib/fathom/connections", () => ({
+  loadConnection: mocks.loadConnection,
+  ingestContextFor: () => ctx,
 }));
 vi.mock("@/lib/fathom/ingest", () => ({
   storeNewMeeting: mocks.storeNewMeeting,
@@ -21,7 +22,8 @@ vi.mock("@/lib/fathom/ingest", () => ({
 }));
 
 const SECRET = `whsec_${Buffer.from("a-test-signing-key").toString("base64")}`;
-const ctx = { managerId: "manager-1" };
+const ctx = vi.hoisted(() => ({ managerId: "manager-1" }));
+const CONNECTION_ID = "3f59f010-3351-4cb4-befe-7ca292a3bcc9";
 const BODY = JSON.stringify({ recording_id: 42, title: "CONFIDENTIAL title" });
 
 function request(body = BODY, { secret = SECRET, id = "msg_1" } = {}) {
@@ -39,26 +41,27 @@ function request(body = BODY, { secret = SECRET, id = "msg_1" } = {}) {
   });
 }
 
-describe("POST /api/webhooks/fathom", () => {
+const deliver = (incoming: Request, connectionId = CONNECTION_ID) =>
+  POST(incoming, { params: Promise.resolve({ connectionId }) });
+
+describe("POST /api/webhooks/fathom/[connectionId]", () => {
   let logged: () => string;
 
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.stubEnv("FATHOM_WEBHOOK_SECRET", SECRET);
     const spies = (["log", "info", "warn", "error"] as const).map((method) =>
       vi.spyOn(console, method).mockImplementation(() => {}),
     );
     logged = () => JSON.stringify(spies.flatMap((spy) => spy.mock.calls));
-    mocks.getIngestContext.mockResolvedValue(ctx);
+    mocks.loadConnection.mockResolvedValue({ webhookSecret: SECRET });
     mocks.storeNewMeeting.mockResolvedValue("meeting-1");
   });
   afterEach(() => {
-    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
   it("stores a signed meeting and leaves processing until after the response", async () => {
-    const response = await POST(request());
+    const response = await deliver(request());
     expect(response.status).toBe(200);
     expect(mocks.storeNewMeeting).toHaveBeenCalledWith(
       ctx,
@@ -72,42 +75,43 @@ describe("POST /api/webhooks/fathom", () => {
     expect(mocks.processMeeting).toHaveBeenCalledWith(ctx, "meeting-1");
   });
 
-  it("rejects a bad signature without touching the database or logging the body", async () => {
-    const response = await POST(request(BODY, { secret: "whsec_d3Jvbmc=" }));
+  it("rejects a bad signature without storing anything or logging the body", async () => {
+    const response = await deliver(request(BODY, { secret: "whsec_d3Jvbmc=" }));
     expect(response.status).toBe(401);
-    expect(mocks.getIngestContext).not.toHaveBeenCalled();
+    expect(mocks.storeNewMeeting).not.toHaveBeenCalled();
     expect(logged()).toContain("signature_mismatch");
     expect(logged()).not.toContain("CONFIDENTIAL");
   });
 
   it("answers 200 and does nothing for a delivery it already has", async () => {
     mocks.storeNewMeeting.mockResolvedValue(null);
-    const response = await POST(request());
+    const response = await deliver(request());
     expect(response.status).toBe(200);
     expect(mocks.after).not.toHaveBeenCalled();
   });
 
   it.each(["not json", "{}"])("rejects a signed body it cannot use: %s", async (body) => {
-    const response = await POST(request(body));
+    const response = await deliver(request(body));
     expect(response.status).toBe(400);
     expect(mocks.storeNewMeeting).not.toHaveBeenCalled();
   });
 
   it("answers 500 when storing fails, so that Fathom sends it again", async () => {
     mocks.storeNewMeeting.mockRejectedValue(new Error("CONFIDENTIAL"));
-    expect((await POST(request())).status).toBe(500);
+    expect((await deliver(request())).status).toBe(500);
     expect(logged()).not.toContain("CONFIDENTIAL");
   });
 
-  it("answers 500 when the webhook secret is not configured", async () => {
-    vi.stubEnv("FATHOM_WEBHOOK_SECRET", "");
-    expect((await POST(request())).status).toBe(500);
+  it("answers an unknown address exactly like a bad signature", async () => {
+    mocks.loadConnection.mockResolvedValue(null);
+    expect((await deliver(request())).status).toBe(401);
+    expect((await deliver(request(), "not-a-uuid")).status).toBe(401);
     expect(mocks.storeNewMeeting).not.toHaveBeenCalled();
   });
 
   it("logs a processing failure by id only", async () => {
     mocks.processMeeting.mockRejectedValue(new Error("CONFIDENTIAL"));
-    await POST(request());
+    await deliver(request());
     await mocks.after.mock.calls[0][0]();
     expect(logged()).toContain("meeting-1");
     expect(logged()).not.toContain("CONFIDENTIAL");

@@ -1,4 +1,4 @@
-import { createWebhook, listMeetings, retryDelayMs } from "./client";
+import { createWebhook, deleteWebhook, listMeetings, retryDelayMs } from "./client";
 
 const page = (items: unknown[], next_cursor: string | null) =>
   new Response(JSON.stringify({ items, next_cursor, limit: 10 }), { status: 200 });
@@ -97,6 +97,20 @@ describe("Fathom client", () => {
       include_summary: true,
       include_action_items: true,
     });
+  });
+
+  it("deletes a webhook", async () => {
+    fetchSpy.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await deleteWebhook({ apiKey: "test-key", webhookId: "wh/1" });
+    expect(fetchSpy.mock.calls[0][0]).toBe("https://api.fathom.ai/external/v1/webhooks/wh%2F1");
+    expect(fetchSpy.mock.calls[0][1].method).toBe("DELETE");
+  });
+
+  it("exposes the status of a failure, so callers can tell a bad key apart", async () => {
+    fetchSpy.mockResolvedValueOnce(new Response("", { status: 401 }));
+    await expect(
+      createWebhook({ apiKey: "bad", destinationUrl: "https://a.test/hook" }),
+    ).rejects.toMatchObject({ statusCode: 401 });
   });
 });
 

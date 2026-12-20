@@ -25,7 +25,8 @@ const migrations = readdirSync(dir)
 const createTable =
   /create\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?"?(\w+)"?/gi;
 const grantOnTable =
-  /grant\s+[\w\s,]+?\s+on\s+(?:table\s+)?([\w\s,."]+?)\s+to\s+([\w\s,]+)/gi;
+  // The privilege list may name columns: GRANT SELECT (id, name) ON ...
+  /grant\s+[\w\s,()]+?\s+on\s+(?:table\s+)?([\w\s,."]+?)\s+to\s+([\w\s,]+)/gi;
 const grantAllTables =
   /grant\s+[\w\s,]+?\s+on\s+all\s+tables\s+in\s+schema\s+public\s+to\s+([\w\s,]+)/i;
 

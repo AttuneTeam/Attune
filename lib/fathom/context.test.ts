@@ -1,4 +1,4 @@
-import { findOwnerId, requireEnv } from "./context";
+import { findUserId, requireEnv } from "./context";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 const clientWithUsers = (...pages: Array<Array<{ id: string; email?: string }>>) => {
@@ -12,22 +12,22 @@ const clientWithUsers = (...pages: Array<Array<{ id: string; email?: string }>>)
   };
 };
 
-describe("findOwnerId", () => {
-  it("finds the owner's account by email, whatever the case", async () => {
+describe("findUserId", () => {
+  it("finds an account by email, whatever the case", async () => {
     const { client } = clientWithUsers([{ id: "u1", email: "owner@example.test" }]);
-    expect(await findOwnerId(client, "Owner@Example.test")).toBe("u1");
+    expect(await findUserId(client, "Owner@Example.test")).toBe("u1");
   });
 
   it("looks beyond the first page of accounts", async () => {
     const full = Array.from({ length: 1000 }, (_, i) => ({ id: `x${i}`, email: `${i}@x.test` }));
     const { client } = clientWithUsers(full, [{ id: "u1", email: "owner@example.test" }]);
-    expect(await findOwnerId(client, "owner@example.test")).toBe("u1");
+    expect(await findUserId(client, "owner@example.test")).toBe("u1");
   });
 
   it("fails clearly when no account has that email", async () => {
     const { client } = clientWithUsers([]);
-    await expect(findOwnerId(client, "owner@example.test")).rejects.toThrow(
-      "No Attune account matches ATTUNE_OWNER_EMAIL",
+    await expect(findUserId(client, "owner@example.test")).rejects.toThrow(
+      "No Attune account uses that email",
     );
   });
 });
@@ -35,7 +35,7 @@ describe("findOwnerId", () => {
 describe("requireEnv", () => {
   afterEach(() => vi.unstubAllEnvs());
   it("names the missing variable", () => {
-    vi.stubEnv("FATHOM_API_KEY", "");
-    expect(() => requireEnv("FATHOM_API_KEY")).toThrow("FATHOM_API_KEY is not set");
+    vi.stubEnv("FATHOM_ENCRYPTION_KEY", "");
+    expect(() => requireEnv("FATHOM_ENCRYPTION_KEY")).toThrow("FATHOM_ENCRYPTION_KEY is not set");
   });
 });
