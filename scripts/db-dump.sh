@@ -18,10 +18,12 @@ set -euo pipefail
 OUTPUT="${1:-supabase/seed.sql}"
 REMOTE="${2:-}"
 
-# Exclude large vector tables — regenerate via AI summarize after seeding
+# Exclude large vector tables — regenerate via AI summarize after seeding.
+# Exclude Fathom recordings: private conversations stay out of seed files.
 EXCLUDE_ARGS=(
   "--exclude" "public.embeddings"
   "--exclude" "public.knowledge_chunks"
+  "--exclude" "public.fathom_meetings"
 )
 
 if [[ "$REMOTE" == "--remote" ]]; then
@@ -32,7 +34,7 @@ else
   TARGET_ARG="--local"
 fi
 echo "  Output : $OUTPUT"
-echo "  Skipping: public.embeddings, public.knowledge_chunks"
+echo "  Skipping: public.embeddings, public.knowledge_chunks, public.fathom_meetings"
 echo ""
 
 supabase db dump \

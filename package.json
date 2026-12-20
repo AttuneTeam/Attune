@@ -14,7 +14,9 @@
     "db:dump": "bash scripts/db-dump.sh",
     "db:migrate": "supabase migration up",
     "db:reset": "supabase db reset",
-    "db:sync": "bash scripts/sync-from-prod.sh"
+    "db:sync": "bash scripts/sync-from-prod.sh",
+    "fathom:backfill": "tsx --env-file=.env.local scripts/fathom-backfill.ts",
+    "fathom:register-webhook": "tsx --env-file=.env.local scripts/fathom-register-webhook.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^3.0.48",
