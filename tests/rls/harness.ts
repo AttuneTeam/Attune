@@ -88,7 +88,11 @@ export type Tenant = {
   destroy: () => Promise<void>;
 };
 
-function adminClient(): SupabaseClient {
+/**
+ * Bypasses RLS. Only for teardown, and for code that itself runs as the service
+ * role in production (Fathom ingestion). Never use it to assert isolation.
+ */
+export function adminClient(): SupabaseClient {
   const { url, serviceKey } = readStackConfig();
   return createClient(url, serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false },

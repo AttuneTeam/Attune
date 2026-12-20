@@ -1,0 +1,386 @@
+import { isDeepStrictEqual } from "node:util";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { markdownToTiptapJson } from "@/lib/ai/markdownToTiptap";
+import { extractPlainText } from "@/lib/ai/prompts";
+import type { FathomMeetingRow, Json } from "@/lib/supabase/types";
+import { decryptText, encryptText } from "./encryption";
+import { matchOneOnOne, normaliseEmail, type MatchCandidate } from "./matching";
+import { onOneOnOneIngested } from "./on-one-on-one-ingested";
+import type { FathomActionItem, FathomMeeting } from "./payload";
+
+export type IngestContext = {
+  /** Service-role client: there is no user session behind a webhook or script. */
+  supabase: SupabaseClient;
+  managerId: string;
+  ownerEmail: string;
+  encryptionKey: Buffer;
+};
+
+const UNIQUE_VIOLATION = "23505";
+/** A claim older than this belongs to a worker that died. */
+const CLAIM_TIMEOUT_MS = 10 * 60_000;
+const SAME_DAY_MS = 12 * 60 * 60_000;
+
+type DbResult<T> = { data: T; error: { code?: string } | null };
+
+/** Database messages can quote row values, so only the code is passed on. */
+function unwrap<T>({ data, error }: DbResult<T>, action: string): T {
+  if (error) throw new Error(`Could not ${action} (${error.code ?? "no code"})`);
+  return data;
+}
+
+function contentColumns(ctx: IngestContext, meeting: FathomMeeting, raw: unknown) {
+  const encrypt = (value: string) => encryptText(value, ctx.encryptionKey);
+  return {
+    title: meeting.title,
+    started_at: meeting.startedAt,
+    ended_at: meeting.endedAt,
+    url: meeting.url,
+    share_url: meeting.shareUrl,
+    invitees: meeting.invitees,
+    summary_encrypted: meeting.summaryMarkdown && encrypt(meeting.summaryMarkdown),
+    transcript_encrypted: meeting.transcript && encrypt(JSON.stringify(meeting.transcript)),
+    action_items_encrypted: encrypt(JSON.stringify(meeting.actionItems)),
+    payload_encrypted: encrypt(JSON.stringify(raw)),
+  };
+}
+
+/** Returns null if this webhook or recording is already stored. */
+export async function storeNewMeeting(
+  ctx: IngestContext,
+  meeting: FathomMeeting,
+  raw: unknown,
+  webhookId: string | null,
+): Promise<string | null> {
+  const result = await ctx.supabase
+    .from("fathom_meetings")
+    .insert({
+      recording_id: meeting.recordingId,
+      webhook_id: webhookId,
+      manager_id: ctx.managerId,
+      ...contentColumns(ctx, meeting, raw),
+    })
+    .select("id")
+    .single();
+  if (result.error?.code === UNIQUE_VIOLATION) return null;
+  return unwrap(result, "store the meeting")!.id;
+}
+
+async function updateMeeting(ctx: IngestContext, id: string, values: Partial<FathomMeetingRow>) {
+  unwrap(
+    await ctx.supabase.from("fathom_meetings").update(values).eq("id", id),
+    "update the meeting",
+  );
+}
+
+async function claim(ctx: IngestContext, id: string): Promise<FathomMeetingRow | null> {
+  const expired = new Date(Date.now() - CLAIM_TIMEOUT_MS).toISOString();
+  return unwrap(
+    await ctx.supabase
+      .from("fathom_meetings")
+      .update({ processing_started_at: new Date().toISOString() })
+      .eq("id", id)
+      .eq("manager_id", ctx.managerId)
+      .neq("status", "ignored")
+      .is("processed_at", null)
+      .or(`processing_started_at.is.null,processing_started_at.lt.${expired}`)
+      .select("*")
+      .maybeSingle(),
+    "claim the meeting",
+  );
+}
+
+async function loadCandidates(ctx: IngestContext): Promise<MatchCandidate[]> {
+  return (
+    unwrap(
+      await ctx.supabase
+        .from("team_members")
+        .select("id, email, organization_id, organizations!inner(archived_at)")
+        .eq("manager_id", ctx.managerId)
+        .is("organizations.archived_at", null)
+        .not("email", "is", null),
+      "load team members",
+    ) ?? []
+  );
+}
+
+function durationMinutes(meeting: FathomMeetingRow): number | null {
+  if (!meeting.started_at || !meeting.ended_at) return null;
+  const minutes = Math.round(
+    (Date.parse(meeting.ended_at) - Date.parse(meeting.started_at)) / 60_000,
+  );
+  return minutes > 0 ? minutes : null;
+}
+
+/** The scheduled 1:1 nearest this recording that no other recording has taken. */
+async function findPlannedInteraction(
+  ctx: IngestContext,
+  member: MatchCandidate,
+  startedAt: string,
+) {
+  const start = Date.parse(startedAt);
+  const candidates =
+    unwrap(
+      await ctx.supabase
+        .from("interactions")
+        .select("id, scheduled_at, raw_json_notes, title, duration_minutes")
+        .eq("manager_id", ctx.managerId)
+        .eq("participant_id", member.id)
+        .eq("organization_id", member.organization_id)
+        .eq("type", "scheduled")
+        .gte("scheduled_at", new Date(start - SAME_DAY_MS).toISOString())
+        .lte("scheduled_at", new Date(start + SAME_DAY_MS).toISOString()),
+      "look for a planned 1:1",
+    ) ?? [];
+  if (candidates.length === 0) return null;
+
+  const taken = unwrap(
+    await ctx.supabase
+      .from("fathom_meetings")
+      .select("interaction_id")
+      .in(
+        "interaction_id",
+        candidates.map((c) => c.id),
+      ),
+    "check linked meetings",
+  );
+  const takenIds = new Set((taken ?? []).map((t) => t.interaction_id));
+  const distance = (c: { scheduled_at: string }) => Math.abs(Date.parse(c.scheduled_at) - start);
+  return (
+    candidates.filter((c) => !takenIds.has(c.id)).sort((x, y) => distance(x) - distance(y))[0] ??
+    null
+  );
+}
+
+async function ensureInteraction(
+  ctx: IngestContext,
+  meeting: FathomMeetingRow,
+  member: MatchCandidate,
+  summary: string | null,
+): Promise<string> {
+  if (meeting.interaction_id) return meeting.interaction_id;
+
+  const startedAt = meeting.started_at ?? meeting.created_at;
+  const notes = summary ? markdownToTiptapJson(summary) : null;
+  const planned = await findPlannedInteraction(ctx, member, startedAt);
+
+  if (planned) {
+    unwrap(
+      await ctx.supabase
+        .from("interactions")
+        .update({
+          status: "completed",
+          title: planned.title ?? meeting.title,
+          duration_minutes: planned.duration_minutes ?? durationMinutes(meeting),
+          // Only an empty page is filled in. What the manager wrote stays.
+          ...(notes && !extractPlainText(planned.raw_json_notes) && { raw_json_notes: notes }),
+        })
+        .eq("id", planned.id),
+      "update the planned 1:1",
+    );
+    return planned.id;
+  }
+
+  const created = unwrap(
+    await ctx.supabase
+      .from("interactions")
+      .insert({
+        participant_id: member.id,
+        manager_id: ctx.managerId,
+        organization_id: member.organization_id,
+        scheduled_at: startedAt,
+        type: "scheduled",
+        status: "completed",
+        title: meeting.title,
+        duration_minutes: durationMinutes(meeting),
+        raw_json_notes: notes,
+      })
+      .select("id")
+      .single(),
+    "create the 1:1",
+  );
+  return created!.id;
+}
+
+async function importActionItems(
+  ctx: IngestContext,
+  meeting: FathomMeetingRow,
+  member: MatchCandidate,
+  interactionId: string,
+) {
+  if (!meeting.action_items_encrypted) return;
+  const items: FathomActionItem[] = JSON.parse(
+    decryptText(meeting.action_items_encrypted, ctx.encryptionKey),
+  );
+  if (items.length === 0) return;
+
+  // A retry must not add them a second time.
+  const existing = unwrap(
+    await ctx.supabase
+      .from("action_items")
+      .select("description")
+      .eq("interaction_id", interactionId),
+    "read action items",
+  );
+  const known = new Set((existing ?? []).map((item) => item.description));
+  const rows = items
+    .filter((item) => !known.has(item.description))
+    .map((item) => ({
+      interaction_id: interactionId,
+      user_id: ctx.managerId,
+      organization_id: member.organization_id,
+      description: item.description,
+      status: item.completed ? "done" : "open",
+      assignee_id:
+        normaliseEmail(item.assigneeEmail) === normaliseEmail(member.email) ? member.id : null,
+    }));
+  if (rows.length === 0) return;
+  unwrap(await ctx.supabase.from("action_items").insert(rows), "save action items");
+}
+
+export type ProcessOutcome = "matched" | "unmatched" | "skipped";
+
+/**
+ * Matches a stored meeting and, for a 1:1, records and analyses it. Safe to
+ * call again after a failure: each step picks up what the last attempt left.
+ */
+export async function processMeeting(
+  ctx: IngestContext,
+  meetingId: string,
+  options: { allowEscalation?: boolean } = {},
+): Promise<ProcessOutcome> {
+  const meeting = await claim(ctx, meetingId);
+  if (!meeting) return "skipped";
+
+  try {
+    const match = matchOneOnOne(meeting.invitees, ctx.ownerEmail, await loadCandidates(ctx));
+    if (match.status === "unmatched") {
+      await updateMeeting(ctx, meetingId, {
+        status: "unmatched",
+        processed_at: new Date().toISOString(),
+      });
+      return "unmatched";
+    }
+
+    const { member } = match;
+    const summary =
+      meeting.summary_encrypted && decryptText(meeting.summary_encrypted, ctx.encryptionKey);
+    const interactionId = await ensureInteraction(ctx, meeting, member, summary);
+    await updateMeeting(ctx, meetingId, {
+      status: "matched",
+      member_id: member.id,
+      organization_id: member.organization_id,
+      interaction_id: interactionId,
+    });
+    await importActionItems(ctx, meeting, member, interactionId);
+    await onOneOnOneIngested(ctx, meetingId, options);
+    await updateMeeting(ctx, meetingId, { processed_at: new Date().toISOString() });
+    return "matched";
+  } catch (error) {
+    // Release the claim so a re-run need not wait for it to expire.
+    await ctx.supabase
+      .from("fathom_meetings")
+      .update({ processing_started_at: null })
+      .eq("id", meetingId);
+    throw error;
+  }
+}
+
+export type SyncResult = {
+  id: string | null;
+  /** "pending" means the caller should now run processMeeting. */
+  outcome: "pending" | "refreshed" | "unchanged" | "ignored";
+};
+
+/** Stores or updates a meeting fetched from the API, keyed on its recording id. */
+export async function syncMeeting(
+  ctx: IngestContext,
+  meeting: FathomMeeting,
+  raw: unknown,
+  { onlyExisting = false }: { onlyExisting?: boolean } = {},
+): Promise<SyncResult> {
+  const find = async () =>
+    unwrap(
+      await ctx.supabase
+        .from("fathom_meetings")
+        .select("*")
+        .eq("recording_id", meeting.recordingId)
+        .eq("manager_id", ctx.managerId)
+        .maybeSingle(),
+      "look up the meeting",
+    ) as FathomMeetingRow | null;
+
+  let existing = await find();
+  if (!existing) {
+    if (onlyExisting) return { id: null, outcome: "ignored" };
+    const id = await storeNewMeeting(ctx, meeting, raw, null);
+    if (id) return { id, outcome: "pending" };
+    // The webhook stored it between the two queries.
+    existing = await find();
+    if (!existing) throw new Error("Recording is stored under another manager");
+  }
+
+  const { id } = existing;
+  if (existing.status === "ignored") return { id, outcome: "ignored" };
+
+  const content = contentColumns(ctx, meeting, raw);
+  if (!existing.processed_at || existing.status === "unmatched") {
+    await updateMeeting(ctx, id, {
+      ...content,
+      // Processed before: clear the claim too, or it would block for minutes.
+      ...(existing.processed_at && { processed_at: null, processing_started_at: null }),
+    });
+    return { id, outcome: "pending" };
+  }
+
+  const decrypt = (value: string | null) => value && decryptText(value, ctx.encryptionKey);
+  const oldSummary = decrypt(existing.summary_encrypted);
+  const summaryChanged = oldSummary !== meeting.summaryMarkdown;
+  const transcriptChanged =
+    decrypt(existing.transcript_encrypted) !==
+    (meeting.transcript && JSON.stringify(meeting.transcript));
+  if (!summaryChanged && !transcriptChanged) return { id, outcome: "unchanged" };
+
+  // A summary that has gone missing is not an edit, so keep the one we have.
+  if (!meeting.summaryMarkdown) content.summary_encrypted = existing.summary_encrypted;
+
+  if (summaryChanged && meeting.summaryMarkdown && existing.interaction_id) {
+    await refreshNotes(ctx, existing.interaction_id, oldSummary, meeting.summaryMarkdown);
+    await onOneOnOneIngested(ctx, id, {
+      allowEscalation: false,
+      summary: meeting.summaryMarkdown,
+    });
+  }
+  // Last, so that a failure above is still seen as a change next time.
+  await updateMeeting(ctx, id, content);
+  return { id, outcome: "refreshed" };
+}
+
+/** Replaces notes only if they are still exactly what was imported. */
+async function refreshNotes(
+  ctx: IngestContext,
+  interactionId: string,
+  oldSummary: string | null,
+  newSummary: string,
+) {
+  const interaction = unwrap(
+    await ctx.supabase
+      .from("interactions")
+      .select("raw_json_notes")
+      .eq("id", interactionId)
+      .single(),
+    "read the 1:1",
+  );
+  const notes: Json | null = interaction!.raw_json_notes;
+  const untouched =
+    !extractPlainText(notes) ||
+    (oldSummary !== null && isDeepStrictEqual(notes, markdownToTiptapJson(oldSummary)));
+  if (!untouched) return;
+  unwrap(
+    await ctx.supabase
+      .from("interactions")
+      .update({ raw_json_notes: markdownToTiptapJson(newSummary) })
+      .eq("id", interactionId),
+    "update the 1:1",
+  );
+}
