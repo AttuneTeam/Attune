@@ -35,6 +35,13 @@ function grantsAuthenticated(roles: string) {
 }
 
 describe("migrations", () => {
+  // Supabase records each migration by its number alone, so a second file with
+  // the same number cannot be applied. Two branches can each add one unnoticed.
+  it("each have a number of their own", () => {
+    const numbers = migrations.map(({ file }) => file.split("_")[0]);
+    expect(numbers.filter((n, i) => numbers.indexOf(n) !== i)).toEqual([]);
+  });
+
   it("grant every new table to the API roles", () => {
     const ungranted: string[] = [];
 
