@@ -13,7 +13,8 @@ jobs:
 
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Pinned: a new CLI release once rejected our config and blocked deploys.
+          version: 3.7.0
 
       - name: Debug env
         run: |
