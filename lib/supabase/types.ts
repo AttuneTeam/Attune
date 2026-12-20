@@ -239,6 +239,8 @@ export type Database = {
           due_date: string | null
           assignee_id: string | null
           user_id: string | null
+          /** Null when someone added it in Attune. */
+          source: 'fathom' | null
           created_at: string
         }
         Insert: {
@@ -250,6 +252,7 @@ export type Database = {
           due_date?: string | null
           assignee_id?: string | null
           user_id?: string | null
+          source?: 'fathom' | null
         }
         Update: {
           interaction_id?: string | null
@@ -259,6 +262,7 @@ export type Database = {
           due_date?: string | null
           assignee_id?: string | null
           user_id?: string | null
+          source?: 'fathom' | null
         }
       }
       agenda_items: {
@@ -713,6 +717,8 @@ export type FathomMeetingRow = {
   transcript_encrypted: string | null
   action_items_encrypted: string | null
   payload_encrypted: string
+  /** False if the summary may still be copied in the interaction's notes. */
+  notes_separated: boolean
   /** Provisional until `processed_at` is set. */
   status: 'matched' | 'unmatched' | 'ignored'
   processing_started_at: string | null

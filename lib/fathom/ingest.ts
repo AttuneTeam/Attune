@@ -1,12 +1,10 @@
-import { isDeepStrictEqual } from "node:util";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { markdownToTiptapJson } from "@/lib/ai/markdownToTiptap";
-import { extractPlainText } from "@/lib/ai/prompts";
-import type { FathomMeetingRow, Json } from "@/lib/supabase/types";
+import type { FathomMeetingRow } from "@/lib/supabase/types";
 import { decryptText, encryptText } from "./encryption";
 import { matchOneOnOne, normaliseEmail, type MatchCandidate } from "./matching";
 import { onOneOnOneIngested } from "./on-one-on-one-ingested";
 import type { FathomActionItem, FathomMeeting } from "./payload";
+import { unwrap } from "./unwrap";
 
 export type IngestContext = {
   /** Service-role client: there is no user session behind a webhook or script. */
@@ -22,14 +20,6 @@ const CLAIM_TIMEOUT_MS = 10 * 60_000;
 const SAME_DAY_MS = 12 * 60 * 60_000;
 /** How long to wait for Fathom to finish a recording before taking it as it is. */
 const UNFINISHED_WINDOW_MS = 24 * 60 * 60_000;
-
-type DbResult<T> = { data: T; error: { code?: string } | null };
-
-/** Database messages can quote row values, so only the code is passed on. */
-function unwrap<T>({ data, error }: DbResult<T>, action: string): T {
-  if (error) throw new Error(`Could not ${action} (${error.code ?? "no code"})`);
-  return data;
-}
 
 function contentColumns(ctx: IngestContext, meeting: FathomMeeting, raw: unknown) {
   const encrypt = (value: string) => encryptText(value, ctx.encryptionKey);
@@ -141,7 +131,7 @@ async function findPlannedInteraction(
     unwrap(
       await ctx.supabase
         .from("interactions")
-        .select("id, scheduled_at, raw_json_notes, title, duration_minutes")
+        .select("id, scheduled_at, title, duration_minutes")
         .eq("manager_id", ctx.managerId)
         .eq("participant_id", member.id)
         .eq("organization_id", member.organization_id)
@@ -170,16 +160,18 @@ async function findPlannedInteraction(
   );
 }
 
+/**
+ * Fathom's summary is not copied here. Interactions are visible to the whole
+ * organisation, and their notes are the manager's own.
+ */
 async function ensureInteraction(
   ctx: IngestContext,
   meeting: FathomMeetingRow,
   member: MatchCandidate,
-  summary: string | null,
 ): Promise<string> {
   if (meeting.interaction_id) return meeting.interaction_id;
 
   const startedAt = meeting.started_at ?? meeting.created_at;
-  const notes = summary ? markdownToTiptapJson(summary) : null;
   const planned = await findPlannedInteraction(ctx, member, startedAt);
 
   if (planned) {
@@ -190,8 +182,6 @@ async function ensureInteraction(
           status: "completed",
           title: planned.title ?? meeting.title,
           duration_minutes: planned.duration_minutes ?? durationMinutes(meeting),
-          // Only an empty page is filled in. What the manager wrote stays.
-          ...(notes && !extractPlainText(planned.raw_json_notes) && { raw_json_notes: notes }),
         })
         .eq("id", planned.id),
       "update the planned 1:1",
@@ -211,7 +201,6 @@ async function ensureInteraction(
         status: "completed",
         title: meeting.title,
         duration_minutes: durationMinutes(meeting),
-        raw_json_notes: notes,
       })
       .select("id")
       .single(),
@@ -249,6 +238,7 @@ async function importActionItems(
       interaction_id: interactionId,
       user_id: ctx.managerId,
       organization_id: member.organization_id,
+      source: "fathom",
       description: item.description,
       status: item.completed ? "done" : "open",
       assignee_id:
@@ -283,14 +273,14 @@ export async function processMeeting(
     }
 
     const { member } = match;
-    const summary =
-      meeting.summary_encrypted && decryptText(meeting.summary_encrypted, ctx.encryptionKey);
-    const interactionId = await ensureInteraction(ctx, meeting, member, summary);
+    const interactionId = await ensureInteraction(ctx, meeting, member);
     await updateMeeting(ctx, meetingId, {
       status: "matched",
       member_id: member.id,
       organization_id: member.organization_id,
       interaction_id: interactionId,
+      // An interaction from an earlier attempt may still hold a copied summary.
+      ...(!meeting.interaction_id && { notes_separated: true }),
     });
     await importActionItems(ctx, storedActionItems(ctx, meeting), member, interactionId);
     await onOneOnOneIngested(ctx, meetingId, options);
@@ -415,7 +405,6 @@ export async function syncMeeting(
     await importActionItems(ctx, addedItems, member, existing.interaction_id);
   }
   if (summaryChanged && meeting.summaryMarkdown && existing.interaction_id) {
-    await refreshNotes(ctx, existing.interaction_id, oldSummary, meeting.summaryMarkdown);
     await onOneOnOneIngested(ctx, id, {
       allowEscalation: false,
       summary: meeting.summaryMarkdown,
@@ -424,33 +413,4 @@ export async function syncMeeting(
   // Last, so that a failure above is still seen as a change next time.
   await updateMeeting(ctx, id, content);
   return { id, outcome: "refreshed" };
-}
-
-/** Replaces notes only if they are still exactly what was imported. */
-async function refreshNotes(
-  ctx: IngestContext,
-  interactionId: string,
-  oldSummary: string | null,
-  newSummary: string,
-) {
-  const interaction = unwrap(
-    await ctx.supabase
-      .from("interactions")
-      .select("raw_json_notes")
-      .eq("id", interactionId)
-      .single(),
-    "read the 1:1",
-  );
-  const notes: Json | null = interaction!.raw_json_notes;
-  const untouched =
-    !extractPlainText(notes) ||
-    (oldSummary !== null && isDeepStrictEqual(notes, markdownToTiptapJson(oldSummary)));
-  if (!untouched) return;
-  unwrap(
-    await ctx.supabase
-      .from("interactions")
-      .update({ raw_json_notes: markdownToTiptapJson(newSummary) })
-      .eq("id", interactionId),
-    "update the 1:1",
-  );
 }

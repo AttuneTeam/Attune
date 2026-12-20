@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef } from "react";
 import { TiptapEditor } from "@/components/editor/TiptapEditor";
 import { ActionItemsSidebar } from "./ActionItemsSidebar";
+import { FathomRecordings } from "./FathomRecordings";
 import { AgendaItemsSidebar } from "./AgendaItemsSidebar";
 import { InitiativeSignalsPanel } from "./InitiativeSignalsPanel";
 import { SentimentBadge } from "./SentimentBadge";
@@ -35,6 +36,7 @@ import { CalendarEventPicker } from "@/components/calendar/CalendarEventPicker";
 import { format, parseISO } from "date-fns";
 import type { ActionItem, AgendaItem } from "@/lib/supabase/types";
 import type { Json } from "@/lib/supabase/types";
+import type { FathomRecording } from "@/lib/fathom/recordings";
 import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
@@ -92,6 +94,7 @@ interface Props {
   assignedRole: { id: string; title: string } | null;
   teamName: string | null;
   hasGoogleCalendar: boolean;
+  fathomRecordings: FathomRecording[];
 }
 
 function CollapsibleSection({
@@ -133,6 +136,7 @@ export function InteractionEditorClient({
   assignedRole,
   teamName,
   hasGoogleCalendar,
+  fathomRecordings,
 }: Props) {
   const [summary, setSummary] = useState(interaction.ai_summary);
   const [sentiment, setSentiment] = useState(interaction.sentiment_score);
@@ -748,6 +752,20 @@ export function InteractionEditorClient({
               className="flex-1 text-xl font-semibold bg-transparent border-none outline-none placeholder:text-muted-foreground/40 text-foreground"
             />
           </div>
+          {fathomRecordings.length > 0 && (
+            <>
+              <div className="mb-6 rounded-lg border overflow-hidden">
+                <CollapsibleSection
+                  title={<h2 className="text-sm font-semibold">From Fathom</h2>}
+                  bordered={false}
+                  defaultOpen
+                >
+                  <FathomRecordings recordings={fathomRecordings} />
+                </CollapsibleSection>
+              </div>
+              <h2 className="mb-2 text-sm font-semibold">Your notes</h2>
+            </>
+          )}
           <TiptapEditor
             interactionId={interaction.id}
             initialContent={interaction.raw_json_notes}

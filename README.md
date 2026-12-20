@@ -71,14 +71,18 @@ bypasses RLS and would make every assertion pass vacuously.
 
 Each user connects their own Fathom account from their account page. Fathom then sends
 every recording they finish to a webhook address of their own. If the only other
-attendee is one of their team members, Attune files it as an interaction with Fathom's
-summary as the notes, imports the action items, and runs the same analysis as the
-**Process** button. Anything else is stored as `unmatched` and not analysed.
+attendee is one of their team members, Attune files it as an interaction, shows Fathom's
+summary in a **From Fathom** section apart from the notes, imports the action items, and
+runs the same analysis as the **Process** button. Anything else is stored as `unmatched` and not analysed.
 
 Only Fathom's summary is sent to OpenAI, never the transcript. API keys, transcripts,
-stored summaries and raw payloads are encrypted with `FATHOM_ENCRYPTION_KEY`. The
-summary and action items copied into the interaction are not, so other members of that
-organisation can read them like any other interaction.
+stored summaries and raw payloads are encrypted with `FATHOM_ENCRYPTION_KEY`. Only
+the person who recorded a meeting can read its summary. The action items and Attune's own
+analysis belong to the interaction, so other members of that organisation can read them.
+
+The first version copied the summary into the interaction's notes. Any import moves those
+summaries out again, whatever their date, unless the notes have been edited since
+(`separated` in the counts).
 
 ### 1. Set up the server (once)
 
@@ -145,7 +149,7 @@ for Fathom to finish processing it. The server logs should show
 
 To pick up edits made in Fathom afterwards, set `FATHOM_REFRESH_ENABLED=true` and
 `CRON_SECRET`. A nightly job then re-checks the last 7 days for every connected user.
-Notes you have edited in Attune are never replaced.
+Your notes are never changed.
 
 ## Learn More
 

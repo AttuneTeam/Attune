@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { redirect, notFound } from "next/navigation";
+import { loadFathomRecordings } from "@/lib/fathom/recordings";
 import { InteractionEditorClient } from "@/components/meetings/InteractionEditorClient";
 
 export default async function InteractionEditorPage({
@@ -32,7 +33,7 @@ export default async function InteractionEditorPage({
     team_id: string | null;
   } | null;
 
-  const [assignedRole, teamName, actionItems, agendaItems, allMembers, googleToken] =
+  const [assignedRole, teamName, actionItems, agendaItems, allMembers, googleToken, fathomRecordings] =
     await Promise.all([
       member?.role_id
         ? supabase
@@ -76,6 +77,7 @@ export default async function InteractionEditorPage({
         .eq("provider", "google")
         .maybeSingle()
         .then(({ data }) => !!data),
+      loadFathomRecordings(supabase, { interactionId: id, managerId: user.id }),
     ]);
 
   return (
@@ -87,6 +89,7 @@ export default async function InteractionEditorPage({
       assignedRole={assignedRole}
       teamName={teamName ?? null}
       hasGoogleCalendar={googleToken}
+      fathomRecordings={fathomRecordings}
     />
   );
 }
