@@ -1,4 +1,3 @@
-import { github } from './github'
 import { slack } from './slack'
 import { confluence } from './confluence'
 import { trello } from './trello'
@@ -7,7 +6,6 @@ import { cursor } from './cursor'
 import type { IntegrationProvider, IntegrationResult } from './types'
 
 const PROVIDERS: Record<string, IntegrationProvider> = {
-  github,
   slack,
   confluence,
   trello,

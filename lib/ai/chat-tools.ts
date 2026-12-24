@@ -2,7 +2,8 @@ import { tool, generateObject } from "ai";
 import { openai } from "@ai-sdk/openai";
 import { z } from "zod";
 import OpenAI from "openai";
-import { github } from "@/lib/integrations/github";
+import { loadOrganizationActivity } from "@/lib/github/cached";
+import { describeMemberActivity } from "@/lib/github/member";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
@@ -13,7 +14,6 @@ import {
 } from "@/lib/ai/prompts";
 
 const MAX_SEARCH_RESULTS = 5;
-const MAX_GITHUB_EVENTS = 10;
 const MAX_PROFILE_INTERACTIONS = 5;
 
 export function buildChatTools(supabase: SupabaseClient, userId: string) {
@@ -308,7 +308,7 @@ export function buildChatTools(supabase: SupabaseClient, userId: string) {
 
     get_github_activity: tool({
       description:
-        "Fetch recent GitHub pull requests and activity for a team member who has a GitHub integration configured.",
+        "Fetch a team member's GitHub activity from the last 30 days: PRs opened and merged, PRs reviewed, commits and open PRs, across the repos the organisation follows.",
       inputSchema: z.object({
         member_name: z
           .string()
@@ -317,7 +317,7 @@ export function buildChatTools(supabase: SupabaseClient, userId: string) {
       execute: async ({ member_name }) => {
         const { data: members } = await supabase
           .from("team_members")
-          .select("id, name")
+          .select("id, name, organization_id")
           .eq("manager_id", userId)
           .ilike("name", `%${member_name}%`)
           .limit(1);
@@ -326,30 +326,8 @@ export function buildChatTools(supabase: SupabaseClient, userId: string) {
         if (!member)
           return { error: `No team member found matching "${member_name}"` };
 
-        const { data: integrations } = await supabase
-          .from("team_member_integrations")
-          .select("handle, config")
-          .eq("member_id", member.id)
-          .eq("provider", "github")
-          .limit(1);
-
-        const integration = integrations?.[0];
-        if (!integration) {
-          return {
-            error: `No GitHub integration configured for ${member.name}. The manager needs to add it in the team member's profile.`,
-          };
-        }
-
         try {
-          const items = await github.fetch(
-            integration.handle,
-            integration.config,
-          );
-          return {
-            member_name: member.name,
-            github_handle: integration.handle,
-            activity: items.slice(0, MAX_GITHUB_EVENTS),
-          };
+          return await describeMemberActivity(supabase, member, loadOrganizationActivity);
         } catch {
           return {
             error: `Failed to fetch GitHub activity for ${member.name}`,

@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { redirect, notFound } from "next/navigation";
 import Link from "next/link";
@@ -14,8 +15,7 @@ import {
 import { SentimentInsightsCard } from "@/components/team/SentimentInsightsCard";
 import { MemberPersonaCard } from "@/components/team/MemberPersonaCard";
 import { MemberHeaderMenu } from "@/components/team/MemberHeaderMenu";
-import { GitHubCard } from "@/components/team/GitHubCard";
-import { GitHubSummaryTile } from "@/components/team/GitHubSummaryTile";
+import { GitHubSummaryTile, GitHubSummaryTileSkeleton } from "@/components/team/GitHubSummaryTile";
 import { fetchAllIntegrations } from "@/lib/integrations";
 import type { IntegrationResult } from "@/lib/integrations";
 import { InteractionsTabs } from "@/components/team/InteractionsTabs";
@@ -484,10 +484,14 @@ export default async function MemberProfilePage({
             integrationResults.some((r) => r.provider === "slack")) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {githubIntegration && (
-                <GitHubSummaryTile
-                  handle={githubIntegration.handle}
-                  repo={githubIntegration.config?.repo}
-                />
+                <Suspense
+                  fallback={<GitHubSummaryTileSkeleton handle={githubIntegration.handle} />}
+                >
+                  <GitHubSummaryTile
+                    handle={githubIntegration.handle}
+                    organizationId={githubIntegration.organization_id}
+                  />
+                </Suspense>
               )}
               {integrationResults
                 .filter((r) => r.provider === "slack")

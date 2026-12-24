@@ -35,15 +35,7 @@ const SUPPORTED_PROVIDERS: ProviderConfig[] = [
     key: "github",
     label: "GitHub",
     placeholder: "e.g. torvalds",
-    hint: "GitHub username",
-    configFields: [
-      {
-        key: "repo",
-        label: "Org or repo filter",
-        placeholder: "e.g. acme  or  acme/backend",
-        hint: "Leave blank to search all repos",
-      },
-    ],
+    hint: "GitHub username. Choose repos on your account page.",
   },
   {
     key: "jira",

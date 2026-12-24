@@ -61,11 +61,34 @@ bypasses RLS and would make every assertion pass vacuously.
 ### Conventions
 
 - Colocate tests as `<name>.test.ts` beside their source (`tests/rls/` is the exception).
-- **Never call a real third-party API.** Stub `fetch`; see `lib/integrations/github.test.ts`.
+- **Never call a real third-party API.** Stub `fetch`; see `lib/github/client.test.ts`.
 - Cover failure paths, not just success.
 
 > **Note:** `npm run check` currently exits 1 on pre-existing ESLint errors unrelated to
 > tests. Type checking and tests are clean.
+
+## GitHub activity
+
+An organisation owner connects GitHub on their account page and picks up to 30 repos. The
+**Activity** page then shows the team's PRs, reviews and commits across all of them. People are
+matched by the GitHub username in their Integrations form.
+
+It needs a GitHub App. Register one under your GitHub organisation's Settings, Developer
+settings, GitHub Apps:
+
+- **Callback URL:** `<NEXT_PUBLIC_APP_URL>/api/integrations/github/callback`. Add one for each
+  environment, or use a separate app for local development.
+- **Request user authorization (OAuth) during installation:** on.
+- **Webhook:** off.
+- **Repository permissions:** Contents, Pull requests and Metadata, all **read-only**.
+- **Where can this app be installed:** any account, if customers will use it.
+
+Then generate a client secret and a private key, and set `GITHUB_APP_SLUG` (the last part of the
+app's public URL), `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` and
+`GITHUB_APP_PRIVATE_KEY` in `.env.local` and in Vercel. `SUPABASE_SERVICE_ROLE_KEY` is needed too.
+
+No GitHub credentials are stored in the database. See
+[the design](docs/superpowers/specs/2026-12-24-github-repos-design.md).
 
 ## Fathom 1:1 ingestion
 
