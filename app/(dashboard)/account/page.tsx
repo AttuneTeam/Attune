@@ -3,16 +3,22 @@ import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { AccountPageClient } from "@/components/account/AccountPageClient";
 import { OrganizationSettings, type ManagedOrganization } from "@/components/account/OrganizationSettings";
+import { getGitHubConfig, MAX_TRACKED_REPOS } from "@/lib/github/config";
 import Link from "next/link";
 
-export default async function AccountPage() {
+export default async function AccountPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { github: githubResult } = await searchParams;
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  const [{ data: profile }, { data: googleToken }, { data: fathomConnection }, { data: roles }, { data: memberships }] = await Promise.all([
+  const [{ data: profile }, { data: googleToken }, { data: fathomConnection }, { data: roles }, { data: memberships }, { count: followedRepos }] = await Promise.all([
     supabase.from("profiles").select("*").eq("id", user.id).single(),
     supabase
       .from("user_oauth_tokens")
@@ -34,6 +40,7 @@ export default async function AccountPage() {
       .from("organization_memberships")
       .select("organization_id, role")
       .eq("user_id", user.id),
+    supabase.from("github_tracked_repos").select("id", { count: "exact", head: true }),
   ]);
 
   const organizationIds = memberships?.map((membership: { organization_id: string }) => membership.organization_id) ?? [];
@@ -91,6 +98,14 @@ export default async function AccountPage() {
         email={user.email ?? ""}
         hasGoogleCalendar={!!googleToken}
         fathomEmail={fathomConnection?.calendar_email ?? null}
+        github={{
+          configured: getGitHubConfig() !== null,
+          isOwner:
+            managedOrganizations.find((o) => o.id === activeOrganizationId)?.role === "owner",
+          followed: followedRepos ?? 0,
+          maxRepos: MAX_TRACKED_REPOS,
+          result: typeof githubResult === "string" ? githubResult : null,
+        }}
         availableRoles={roles ?? []}
       />
     </div>

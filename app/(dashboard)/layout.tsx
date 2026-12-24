@@ -35,9 +35,10 @@ export default async function DashboardLayout({
     : { data: [], error: null }
   if (organizationsError) console.error('Failed to load organisations', organizationsError)
 
-  const [{ data: profile }, { data: members }] = await Promise.all([
+  const [{ data: profile }, { data: members }, { count: followedRepos }] = await Promise.all([
     supabase.from('profiles').select('*').eq('id', user.id).single(),
     supabase.from('team_members').select('id, name, relationship').order('name'),
+    supabase.from('github_tracked_repos').select('id', { count: 'exact', head: true }),
   ])
 
   const cookieStore = await cookies()
@@ -45,7 +46,7 @@ export default async function DashboardLayout({
 
   return (
     <>
-      <DashboardShell sidebar={<Sidebar profile={profile} members={members ?? []} organizations={organizations ?? []} activeOrganizationId={cookieStore.get('active-organization-id')?.value ?? null} defaultCollapsed={sidebarCollapsed} />}>
+      <DashboardShell sidebar={<Sidebar profile={profile} members={members ?? []} organizations={organizations ?? []} activeOrganizationId={cookieStore.get('active-organization-id')?.value ?? null} defaultCollapsed={sidebarCollapsed} showActivity={(followedRepos ?? 0) > 0} />}>
         {children}
       </DashboardShell>
       <Toaster />

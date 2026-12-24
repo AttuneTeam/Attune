@@ -11,7 +11,8 @@
  *   MCP_MANAGER_ID                — your Supabase auth user ID (profiles.id)
  *
  * Optional:
- *   GITHUB_TOKEN                  — enables get_github_activity
+ *   GITHUB_APP_SLUG, GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY
+ *                                 — enable get_github_activity (same values as the Next.js app)
  *   TAVILY_API_KEY                — enables web_search
  *
  * Run:
@@ -39,6 +40,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio"
 import { createClient } from "@supabase/supabase-js"
 import OpenAI from "openai"
 import { z } from "zod"
+import { describeMemberActivity } from "../lib/github/member"
+import { loadActivity, loadTrackedRepos } from "../lib/github/repos"
 
 // ---------------------------------------------------------------------------
 // Initialisation
@@ -551,14 +554,14 @@ server.tool(
 // ---------------------------------------------------------------------------
 server.tool(
   "get_github_activity",
-  "Fetch recent GitHub pull requests for a team member who has a GitHub integration configured.",
+  "Fetch a team member's GitHub activity from the last 30 days, across the repos their organisation follows.",
   {
     member_name: z.string().describe("Name (or partial name) of the team member"),
   },
   async ({ member_name }) => {
     const { data: members } = await supabase
       .from("team_members")
-      .select("id, name")
+      .select("id, name, organization_id")
       .eq("manager_id", managerId)
       .ilike("name", `%${member_name}%`)
       .limit(1)
@@ -566,58 +569,15 @@ server.tool(
     const member = members?.[0]
     if (!member) return err(`No team member found matching "${member_name}"`)
 
-    const { data: integrations } = await supabase
-      .from("team_member_integrations")
-      .select("handle, config")
-      .eq("member_id", member.id)
-      .eq("provider", "github")
-      .limit(1)
-
-    const integration = integrations?.[0]
-    if (!integration) {
-      return err(`No GitHub integration configured for ${member.name}. Add it in the team member's profile.`)
+    try {
+      const result = await describeMemberActivity(supabase, member, async (client, organizationId) => {
+        const repos = await loadTrackedRepos(client, organizationId)
+        return repos.length > 0 ? loadActivity(repos) : null
+      })
+      return "error" in result && result.error ? err(result.error) : ok(result)
+    } catch {
+      return err(`Failed to fetch GitHub activity for ${member.name}`)
     }
-
-    const handle = integration.handle as string
-    const config = (integration.config ?? {}) as Record<string, string>
-
-    let scopeFilter = ""
-    if (config.repo) {
-      scopeFilter = config.repo.includes("/") ? `+repo:${config.repo}` : `+org:${config.repo}`
-    }
-
-    const url = `https://api.github.com/search/issues?q=is:pr+author:${encodeURIComponent(handle)}${scopeFilter}&sort=created&order=desc&per_page=15`
-    const token = process.env.GITHUB_TOKEN
-
-    const res = await fetch(url, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    })
-
-    if (!res.ok) return err(`GitHub API returned ${res.status}`)
-
-    const data = (await res.json()) as { items?: Array<{
-      id: number; title: string; html_url: string; state: string;
-      pull_request?: { merged_at: string | null }; created_at: string
-    }> }
-
-    const items = (data.items ?? []).slice(0, 10).map((item) => {
-      const parts = item.html_url.split("/")
-      const subtitle = parts.length >= 5 ? `${parts[3]}/${parts[4]}` : ""
-      const merged = !!item.pull_request?.merged_at
-      return {
-        title: item.title,
-        url: item.html_url,
-        status: merged ? "merged" : item.state === "open" ? "open" : "closed",
-        repo: subtitle,
-        date: item.created_at,
-      }
-    })
-
-    return ok({ member_name: member.name, github_handle: handle, activity: items })
   },
 )
 

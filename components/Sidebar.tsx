@@ -36,6 +36,8 @@ import {
 import { useMobileNav } from "@/components/layout/MobileNavContext";
 import { OrganizationSwitcher, type Organization } from "@/components/organizations/OrganizationSwitcher";
 
+const activityItem = { href: "/activity", label: "Activity", icon: Activity };
+
 const navItems = [
   { href: "/dashboard", label: "Home", icon: LayoutDashboard },
   { href: "/map", label: "Map", icon: MapIcon },
@@ -52,12 +54,15 @@ export function Sidebar({
   organizations = [],
   activeOrganizationId = null,
   defaultCollapsed = false,
+  showActivity = false,
 }: {
   profile: Profile | null;
   members: Member[];
   organizations?: Organization[];
   activeOrganizationId?: string | null;
   defaultCollapsed?: boolean;
+  /** Only for organisations that follow GitHub repos. */
+  showActivity?: boolean;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -163,7 +168,7 @@ export function Sidebar({
             collapsed ? "overflow-visible" : "overflow-y-auto",
           )}
         >
-          {navItems.map(({ href, label, icon: Icon }) => {
+          {(showActivity ? [...navItems, activityItem] : navItems).map(({ href, label, icon: Icon }) => {
             const active =
               href === "/dashboard"
                 ? pathname === "/dashboard"
